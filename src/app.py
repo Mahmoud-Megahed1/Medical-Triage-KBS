@@ -10,6 +10,7 @@ Dual-Mode Engine: Multi-Cycle Forward-Chaining & Modus Ponens + Neo4j Graph
 
 import os
 import html
+import json
 import datetime
 import pandas as pd
 import streamlit as st
@@ -691,6 +692,14 @@ html, body, [class*="css"], .stApp,
 }}
 [data-testid="stExpander"] summary:hover {{
     background-color: #e2e8f0 !important;
+}}
+[data-testid="stCheckbox"] label,
+[data-testid="stCheckbox"] label p,
+[data-testid="stCheckbox"] span,
+[data-testid="stExpander"] h4,
+[data-testid="stExpander"] h5,
+[data-testid="stExpander"] .stMarkdown p {{
+    color: #0f172a !important;
 }}
 </style>
 """
@@ -1524,6 +1533,309 @@ function kgReset(){{
         st.warning(f"Unable to render graph: {e}")
 
 
+def render_clinical_sbar_section(
+    target_trace,
+    target_pid: str,
+    target_name: str,
+    target_gender: str,
+    target_age: int,
+    target_complaint: str,
+    target_rec: dict,
+    ar_mode: bool,
+    key_prefix: str = "main",
+):
+    """Render structured visual ISBAR handoff cards with one-click Copy, .txt download, and .json export."""
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    esi_col = ESI_METADATA[target_trace.triage_level]["color"]
+    top_cond = target_trace.suspected_conditions[0] if target_trace.suspected_conditions else None
+    top_cond_conf = top_cond["confidence_score"] if top_cond else 0.0
+
+    hr_t, _, _ = eval_vital_status("hr", float(target_rec["hr_bpm"]), ar_mode)
+    bp_t, _, _ = eval_vital_status("bp", float(target_rec["bp_sys"]), ar_mode)
+    sp_t, _, _ = eval_vital_status("spo2", float(target_rec["spo2_pct"]), ar_mode)
+    tp_t, _, _ = eval_vital_status("temp", float(target_rec["temp_c"]), ar_mode)
+    rr_t, _, _ = eval_vital_status("rr", float(target_rec["rr_bpm"]), ar_mode)
+
+    if ar_mode:
+        syms_disp = [SYM_NAME_TO_AR.get(s["name"], s["name"]) for s in target_trace.presented_symptoms]
+        risks_disp = [RISK_AR.get(rf["risk_id"], rf["name"]) for rf in target_trace.active_risk_factors]
+        top_cond_disp = COND_AR.get(top_cond["condition_id"], top_cond["name"]) if top_cond else "تقييم سريري عام"
+        dept_disp = DEPT_AR.get(target_trace.recommended_department, target_trace.recommended_department)
+        disp_disp = DISPOSITION_AR.get(target_trace.disposition, target_trace.disposition)
+        urg_disp = ESI_AR.get(target_trace.triage_level, target_trace.urgency_label)
+        proto_items = [
+            (
+                p["protocol_id"],
+                p["action_type"],
+                TIMEFRAME_AR.get(p["timeframe"], p["timeframe"]),
+                PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]),
+            )
+            for p in target_trace.protocols
+        ]
+        proto_lines = [f"- [{tf}] {instr}" for _, _, tf, instr in proto_items] if proto_items else ["- استشارة روتينية بالعيادات الخارجية."]
+
+        sbar_text = f"""================================================================================
+تقرير التسليم السريري للحالات الطارئة (نموذج ISBAR) | نظام الفرز الذكي IS438
+================================================================================
+رقم الملف: {target_pid}
+الاسم: {target_name} | العمر: {target_age} سنة | الجنس: {target_gender}
+توقيت التسجيل: {now_str}
+
+[I] التعريف بالحالة (IDENTIFICATION):
+المريض {target_name}، يبلغ من العمر {target_age} سنة، بقسم الطوارئ.
+
+[S] الموقف الحالي (SITUATION):
+- تصنيف الفرز المعتمد: {target_trace.triage_level} ({urg_disp})
+- أقصى وقت انتظار آمن: {target_trace.max_wait_minutes} دقيقة
+- القسم الطبي المستهدف: {dept_disp}
+- التوجيه السريري: {disp_disp}
+
+[B] الخلفية المرضية (BACKGROUND):
+- الشكوى الرئيسية: "{target_complaint}"
+- الأعراض المسجلة ({len(syms_disp)}): {', '.join(syms_disp) if syms_disp else 'لا توجد أعراض محددة'}
+- الأمراض المزمنة النشطة ({len(risks_disp)}): {', '.join(risks_disp) if risks_disp else 'لا توجد'}
+
+[A] التقييم السريري والفسيولوجي (ASSESSMENT):
+- العلامات الحيوية: النبض {target_rec['hr_bpm']} نبضة/دقيقة ({hr_t}) | الضغط {target_rec['bp_sys']}/{target_rec.get('bp_dia', 80)} ملم زئبق ({bp_t}) | الأكسجين {target_rec['spo2_pct']}% ({sp_t}) | الحرارة {target_rec['temp_c']} °C ({tp_t}) | التنفس {target_rec['rr_bpm']} /دقيقة ({rr_t})
+- التشخيص المرجّح الأول: {top_cond_disp} (قوة الأدلة: {top_cond_conf:.0f}%)
+- علامات الخطورة الحمراء: {len(target_trace.red_flag_alerts)} علامات مرصودة
+- الاستدلال المنطقي: {target_trace.inference_cycles} دورات • {len(target_trace.fired_rules)} قاعدة صورية مفعّلة
+
+[R] التوصيات والبروتوكولات الفورية (RECOMMENDATION):
+{chr(10).join(proto_lines)}
+================================================================================"""
+    else:
+        syms_disp = [s["name"] for s in target_trace.presented_symptoms]
+        risks_disp = [rf["name"] for rf in target_trace.active_risk_factors]
+        top_cond_disp = top_cond["name"] if top_cond else "General Vital-Sign Assessment"
+        dept_disp = target_trace.recommended_department
+        disp_disp = target_trace.disposition
+        urg_disp = target_trace.urgency_label
+        proto_items = [
+            (p["protocol_id"], p["action_type"], p["timeframe"], p["instruction"])
+            for p in target_trace.protocols
+        ]
+        proto_lines = [f"- [{at}] {instr} ({tf})" for _, at, tf, instr in proto_items] if proto_items else ["- Routine outpatient consultation."]
+
+        sbar_text = f"""================================================================================
+CLINICAL EMERGENCY TRIAGE SBAR NOTE | IS438 KNOWLEDGE-BASED SYSTEM
+================================================================================
+PATIENT ID: {target_pid}
+NAME: {target_name} | AGE: {target_age} | GENDER: {target_gender}
+RECORDED: {now_str}
+
+[I] IDENTIFICATION:
+{target_name}, {target_age}y {target_gender}, presenting for emergency triage.
+
+[S] SITUATION:
+- Assigned Triage: {target_trace.triage_level} ({urg_disp})
+- Max Safe Wait: {target_trace.max_wait_minutes} minutes
+- Target Unit: {dept_disp}
+- Disposition: {disp_disp}
+
+[B] BACKGROUND:
+- Chief Complaint: "{target_complaint}"
+- Reported Symptoms ({len(syms_disp)}): {', '.join(syms_disp) if syms_disp else 'None'}
+- Active Comorbidities ({len(risks_disp)}): {', '.join(risks_disp) if risks_disp else 'None'}
+
+[A] ASSESSMENT:
+- Vitals: HR {target_rec['hr_bpm']} bpm ({hr_t}) | BP {target_rec['bp_sys']}/{target_rec.get('bp_dia', 80)} mmHg ({bp_t}) | SpO2 {target_rec['spo2_pct']}% ({sp_t}) | Temp {target_rec['temp_c']} °C ({tp_t}) | RR {target_rec['rr_bpm']}/min ({rr_t})
+- Primary Suspected Diagnosis: {top_cond_disp} ({top_cond_conf:.0f}% evidence)
+- Red Flags: {len(target_trace.red_flag_alerts)} detected
+- Multi-Cycle Inference: {target_trace.inference_cycles} Cycles • {len(target_trace.fired_rules)} Rules Fired
+
+[R] RECOMMENDATION & ORDERS:
+{chr(10).join(proto_lines)}
+================================================================================"""
+
+    sbar_payload = {
+        "resourceType": "ClinicalTriageISBAR",
+        "recordedAt": now_str,
+        "identification": {"patientId": target_pid, "name": target_name, "age": target_age, "gender": target_gender},
+        "situation": {
+            "esiLevel": target_trace.triage_level,
+            "urgencyLabel": target_trace.urgency_label,
+            "maxSafeWaitMinutes": target_trace.max_wait_minutes,
+            "targetDepartment": target_trace.recommended_department,
+            "disposition": target_trace.disposition,
+        },
+        "background": {
+            "chiefComplaint": target_complaint,
+            "symptoms": [s["symptom_id"] for s in target_trace.presented_symptoms],
+            "riskFactors": [rf["risk_id"] for rf in target_trace.active_risk_factors],
+        },
+        "assessment": {
+            "vitals": target_rec,
+            "primaryCondition": top_cond,
+            "redFlagCount": len(target_trace.red_flag_alerts),
+            "inferenceCycles": target_trace.inference_cycles,
+            "firedRulesCount": len(target_trace.fired_rules),
+        },
+        "recommendation": target_trace.protocols,
+    }
+    sbar_json = json.dumps(sbar_payload, ensure_ascii=False, indent=2)
+
+    # Structured Visual ISBAR Cards
+    sym_badges = "".join(
+        f'<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:9999px;font-size:11px;font-weight:600;'
+        f'background:{"#fef2f2" if s["is_red_flag"] else "#ecfdf5"};color:{"#b91c1c" if s["is_red_flag"] else "#047857"};'
+        f'border:1px solid {"#fecaca" if s["is_red_flag"] else "#a7f3d0"};">{esc(SYM_AR.get(s["symptom_id"], s["name"]) if ar_mode else s["name"])}</span>'
+        for s in target_trace.presented_symptoms
+    ) or f'<span style="color:#64748b;font-size:12px;">{"لا توجد أعراض" if ar_mode else "No symptoms"}</span>'
+
+    risk_badges = "".join(
+        f'<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:9999px;font-size:11px;font-weight:600;'
+        f'background:#fffbeb;color:#b45309;border:1px solid #fde68a;">{esc(RISK_AR.get(rf["risk_id"], rf["name"]) if ar_mode else rf["name"])}</span>'
+        for rf in target_trace.active_risk_factors
+    ) or f'<span style="color:#64748b;font-size:12px;">{"لا توجد عوامل خطورة" if ar_mode else "None"}</span>'
+
+    rec_items_html = ""
+    if proto_items:
+        for pid_p, p_type, p_tf, p_instr in proto_items[:5]:
+            is_c = p_type == "CONTRAINDICATION"
+            is_a = p_type == "IMMEDIATE_INTERVENTION"
+            b_bg = "#fee2e2" if is_c else ("#ffedd5" if is_a else "#dbeafe")
+            b_fg = "#991b1b" if is_c else ("#9a3412" if is_a else "#1e40af")
+            rec_items_html += (
+                f'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;'
+                f'margin-bottom:5px;border-radius:6px;background:{"#fff5f5" if is_c else "#f8fafc"};border:1px solid {"#fecaca" if is_c else "#e2e8f0"};">'
+                f'<span style="font-size:12px;color:#0f172a;font-weight:{"700" if is_c else "500"};">{esc(p_instr)}</span>'
+                f'<span style="font-family:var(--font-mono);font-size:10px;background:{b_bg};color:{b_fg};padding:2px 7px;border-radius:4px;white-space:nowrap;">{esc(pid_p)} • {esc(p_tf)}</span>'
+                f'</div>'
+            )
+    else:
+        rec_items_html = f'<div style="color:#64748b;font-size:12px;">{"استشارة روتينية بالعيادات الخارجية." if ar_mode else "Routine outpatient clinic follow-up."}</div>'
+
+    lbl_i = "[I] التعريف بالحالة" if ar_mode else "[I] IDENTIFICATION"
+    lbl_s = "[S] الموقف والأولوية" if ar_mode else "[S] SITUATION"
+    lbl_b = "[B] الخلفية المرضية" if ar_mode else "[B] BACKGROUND"
+    lbl_a = "[A] التقييم الفسيولوجي والمنطقي" if ar_mode else "[A] ASSESSMENT"
+    lbl_r = "[R] التوصيات والأوامر السريرية" if ar_mode else "[R] RECOMMENDATION"
+
+    st.html(
+        f"""
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:10px;margin-bottom:10px;">
+            <div class="card-flat" style="border-top:3px solid #2563eb;margin-bottom:0;">
+                <div style="font-size:11px;font-weight:800;color:#2563eb;letter-spacing:0.4px;margin-bottom:6px;">{lbl_i}</div>
+                <div style="font-size:14px;font-weight:700;color:#0f172a;">{esc(target_name)} <span style="font-family:var(--font-mono);font-size:12px;color:#2563eb;">#{esc(target_pid)}</span></div>
+                <div style="font-size:12px;color:#475569;margin-top:4px;">{esc(target_age)} {'سنة' if ar_mode else 'yrs'} • {esc(target_gender)} • <span style="font-family:var(--font-mono);">{esc(now_str)}</span></div>
+            </div>
+            <div class="card-flat" style="border-top:3px solid {esi_col};margin-bottom:0;">
+                <div style="font-size:11px;font-weight:800;color:{esi_col};letter-spacing:0.4px;margin-bottom:6px;">{lbl_s}</div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span style="background:{esi_col};color:#ffffff;font-family:var(--font-mono);font-weight:800;font-size:12px;padding:2px 8px;border-radius:6px;">{esc(target_trace.triage_level)}</span>
+                    <strong style="font-size:13px;color:#0f172a;">{esc(dept_disp)}</strong>
+                </div>
+                <div style="font-size:12px;color:#475569;margin-top:4px;">{'الانتظار الآمن:' if ar_mode else 'Max Wait:'} <strong>{target_trace.max_wait_minutes} {'دقيقة' if ar_mode else 'min'}</strong> • {esc(disp_disp)}</div>
+            </div>
+            <div class="card-flat" style="border-top:3px solid #d97706;margin-bottom:0;">
+                <div style="font-size:11px;font-weight:800;color:#b45309;letter-spacing:0.4px;margin-bottom:6px;">{lbl_b}</div>
+                <div style="font-size:12px;color:#334155;font-style:italic;margin-bottom:6px;">"{esc(target_complaint)}"</div>
+                <div style="margin-bottom:4px;">{sym_badges}</div>
+                <div>{risk_badges}</div>
+            </div>
+            <div class="card-flat" style="border-top:3px solid #7c3aed;margin-bottom:0;">
+                <div style="font-size:11px;font-weight:800;color:#6d28d9;letter-spacing:0.4px;margin-bottom:6px;">{lbl_a}</div>
+                <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:4px;">{esc(top_cond_disp)} <span style="font-family:var(--font-mono);color:#6d28d9;">({top_cond_conf:.0f}%)</span></div>
+                <div style="font-size:11.5px;color:#475569;margin-bottom:4px;">HR <strong>{target_rec['hr_bpm']}</strong> • BP <strong>{target_rec['bp_sys']}/{target_rec.get('bp_dia', 80)}</strong> • SpO2 <strong>{target_rec['spo2_pct']}%</strong> • Temp <strong>{target_rec['temp_c']}°C</strong> • RR <strong>{target_rec['rr_bpm']}</strong></div>
+                <div style="font-size:11.5px;color:#64748b;">{'علامات الخطورة:' if ar_mode else 'Red Flags:'} <strong>{len(target_trace.red_flag_alerts)}</strong> • {'الاستدلال:' if ar_mode else 'Inference:'} <strong>{target_trace.inference_cycles}</strong> {'دورات /' if ar_mode else 'cycles /'} <strong>{len(target_trace.fired_rules)}</strong> {'قاعدة' if ar_mode else 'rules'}</div>
+            </div>
+        </div>
+        <div class="card-flat" style="border-top:3px solid #0284c7;margin-bottom:10px;">
+            <div style="font-size:11px;font-weight:800;color:#0369a1;letter-spacing:0.4px;margin-bottom:6px;">{lbl_r}</div>
+            {rec_items_html}
+        </div>
+        """
+    )
+
+    # Action Bar: Copy + Download (.txt) + Export (.json)
+    b_c1, b_c2, b_c3 = st.columns(3, gap="small")
+    with b_c1:
+        copy_lbl = "نسخ التقرير الطبي (Copy SBAR)" if ar_mode else "Copy SBAR Handoff Note"
+        copied_lbl = "تم النسخ للحافظة ✓" if ar_mode else "Copied to Clipboard ✓"
+        js_payload = json.dumps(sbar_text)
+        copy_html = f"""
+        <style>
+          html, body {{ margin: 0; padding: 0; background: transparent; font-family: 'Plus Jakarta Sans', 'Cairo', sans-serif; }}
+          .copy-btn {{
+            width: 100%;
+            height: 38px;
+            background: #ffffff;
+            color: #0f172a;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 13.5px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+            transition: all 0.15s ease;
+          }}
+          .copy-btn:hover {{ background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }}
+          .copy-btn.done {{ background: #ecfdf5; border-color: #059669; color: #047857; }}
+        </style>
+        <button id="cbtn" class="copy-btn" onclick="copySbar()">{html.escape(copy_lbl)}</button>
+        <script>
+          const sbarTxt = {js_payload};
+          function copySbar() {{
+            const btn = document.getElementById('cbtn');
+            const doneText = {json.dumps(copied_lbl)};
+            const origText = {json.dumps(copy_lbl)};
+            const markDone = () => {{
+              btn.textContent = doneText;
+              btn.classList.add('done');
+              setTimeout(() => {{ btn.textContent = origText; btn.classList.remove('done'); }}, 2200);
+            }};
+            if (navigator.clipboard && navigator.clipboard.writeText) {{
+              navigator.clipboard.writeText(sbarTxt).then(markDone).catch(fallbackCopy);
+            }} else {{
+              fallbackCopy();
+            }}
+            function fallbackCopy() {{
+              const ta = document.createElement('textarea');
+              ta.value = sbarTxt;
+              document.body.appendChild(ta);
+              ta.select();
+              try {{ document.execCommand('copy'); markDone(); }} catch (e) {{}}
+              document.body.removeChild(ta);
+            }}
+          }}
+        </script>
+        """
+        components.html(copy_html, height=42)
+    with b_c2:
+        st.download_button(
+            "تحميل التقرير النصي (.txt)" if ar_mode else "Download Note (.txt)",
+            data=sbar_text,
+            file_name=f"triage_sbar_{target_pid}.txt",
+            mime="text/plain",
+            use_container_width=True,
+            key=f"{key_prefix}_sbar_txt_dl",
+        )
+    with b_c3:
+        st.download_button(
+            "تصدير سجل البيانات (.json)" if ar_mode else "Export Structured (.json)",
+            data=sbar_json,
+            file_name=f"triage_isbar_{target_pid}.json",
+            mime="application/json",
+            use_container_width=True,
+            key=f"{key_prefix}_sbar_json_dl",
+        )
+
+    if st.checkbox("معاينة النص الخام القابل للتعديل" if ar_mode else "Show Raw Plain-Text Note", value=False, key=f"{key_prefix}_sbar_raw"):
+        st.text_area(
+            "نص التقرير الخام" if ar_mode else "Plain-Text SBAR",
+            sbar_text,
+            height=210,
+            key=f"{key_prefix}_sbar_ta",
+            label_visibility="collapsed",
+        )
+
+
+
 # ------------------------------------------------------------------------------
 # TAB 4: KNOWLEDGE GRAPH (360° FREE DRAG + UNTANGLED EDGES + KARIM STYLE)
 # ------------------------------------------------------------------------------
@@ -1819,19 +2131,28 @@ with tab5:
                 </table></div>"""
             )
 
-        sim_sbar_lines = [
-            f"WALK-IN CLINICAL TRIAGE SBAR | {sim_patient_name.strip() or 'Walk-In Patient'} ({sim_age}y, {sim_gender})",
-            f"ESI TIER: {sim_trace.triage_level} | TARGET UNIT: {sim_trace.recommended_department} | MAX WAIT: {sim_trace.max_wait_minutes} min",
-            f"VITALS: HR {sim_hr} bpm | BP {sim_bp}/80 mmHg | SpO2 {sim_spo2}% | Temp {sim_temp} C | RR {sim_rr}/min",
-            f"PRIMARY CONDITION: {sim_top}",
-            f"PROTOCOLS: {'; '.join([p['instruction'] for p in sim_trace.protocols]) if sim_trace.protocols else 'Routine assessment'}",
-        ]
-        st.download_button(
-            "تحميل تقرير التسليم السريري لهذه الحالة (.txt)" if is_ar else "Download Walk-In Case SBAR Note (.txt)",
-            data="\n".join(sim_sbar_lines),
-            file_name="triage_sbar_WALKIN-01.txt",
-            mime="text/plain",
-            key="sim_sbar_dl",
+        st.markdown(f"##### {'تقرير التسليم السريري لهذه الحالة (ISBAR)' if is_ar else 'Walk-In Clinical SBAR Handoff Record'}")
+        sim_complaint_txt = free_text_val.strip() if free_text_val.strip() else (
+            ", ".join([SYM_AR.get(sid, all_symptoms[sid]["name"]) if is_ar else all_symptoms[sid]["name"] for sid in sim_syms]) or ("تقييم طوارئ مباشر" if is_ar else "Walk-in emergency assessment")
+        )
+        sim_gender_disp = ("ذكر" if sim_gender in ("M", "ذكر") else "أنثى") if is_ar else sim_gender
+        render_clinical_sbar_section(
+            target_trace=sim_trace,
+            target_pid="WALKIN-01",
+            target_name=(sim_patient_name.strip() or ("حالة محاكاة جديدة" if is_ar else "Walk-In Patient")),
+            target_gender=sim_gender_disp,
+            target_age=int(sim_age),
+            target_complaint=sim_complaint_txt,
+            target_rec={
+                "hr_bpm": int(sim_hr),
+                "bp_sys": int(sim_bp),
+                "bp_dia": 80,
+                "spo2_pct": int(sim_spo2),
+                "temp_c": float(sim_temp),
+                "rr_bpm": int(sim_rr),
+            },
+            ar_mode=is_ar,
+            key_prefix="sim",
         )
 
     st.markdown(f"##### {'شبكة المعرفة الحية لهذه الحالة (اسحب العقد بحرية 360°)' if is_ar else 'Live Simulated Knowledge Graph (Drag Nodes Freely 360°)'}")
@@ -1852,89 +2173,19 @@ with tab5:
     )
 
 # ==============================================================================
-# CLINICAL SBAR SUMMARY HANDOFF NOTE
+# CLINICAL SBAR SUMMARY HANDOFF NOTE (MAIN ACTIVE PATIENT ACROSS TABS 1-4)
 # ==============================================================================
 st.markdown("---")
 sbar_header = "تقرير التسليم السريري للمريض (نموذج ISBAR)" if is_ar else "Clinical SBAR Handoff Record (ISBAR Format)"
-with st.expander(sbar_header, expanded=False):
-    now_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
-    
-    top_cond_conf = trace.suspected_conditions[0]["confidence_score"] if trace.suspected_conditions else 0.0
-
-    if is_ar:
-        syms_display = [SYM_NAME_TO_AR.get(s["name"], s["name"]) for s in trace.presented_symptoms]
-        risks_display = [RISK_AR.get(rf["risk_id"], rf["name"]) for rf in trace.active_risk_factors]
-        top_cond_name_display = COND_AR.get(trace.suspected_conditions[0]["condition_id"], trace.suspected_conditions[0]["name"]) if trace.suspected_conditions else 'تقييم سريري عام'
-        target_dept_display = DEPT_AR.get(trace.recommended_department, trace.recommended_department)
-        target_disp_display = DISPOSITION_AR.get(trace.disposition, trace.disposition)
-        
-        proto_lines = [f"- [{TIMEFRAME_AR.get(p['timeframe'], p['timeframe'])}] {PROTOCOLS_AR.get(p['protocol_id'], p['instruction'])}" for p in trace.protocols] if trace.protocols else ['- استشارة روتينية بالعيادات الخارجية.']
-        formatted_protocols = chr(10).join(proto_lines)
-
-        sbar_text = f"""================================================================================
-تقرير التسليم السريري للحالات الطارئة (نموذج ISBAR) | نظام الفرز الذكي IS438
-================================================================================
-رقم الملف: {selected_pid}
-الاسم: {p_name} | العمر: {pat_rec['age']} سنة | الجنس: {p_gender}
-توقيت التسجيل: {now_str}
-
-[I] التعريف بالحالة (IDENTIFICATION):
-المريض {p_name}، يبلغ من العمر {pat_rec['age']} سنة، متواجد بقسم الطوارئ.
-
-[S] الموقف الحالي (SITUATION):
-- تصنيف الفرز المعتمد: {trace.triage_level} ({urgency_title})
-- أقصى وقت انتظار آمن: {trace.max_wait_minutes} دقيقة
-- القسم الطبي المستهدف: {target_dept_display}
-- التوجيه السريري: {target_disp_display}
-
-[B] الخلفية المرضية (BACKGROUND):
-- الشكوى الرئيسية: "{p_complaint}"
-- الأعراض المسجلة ({len(pat_syms)}): {', '.join(syms_display) if syms_display else 'لا توجد أعراض محددة'}
-- الأمراض المزمنة النشطة ({len(pat_risks)}): {', '.join(risks_display) if risks_display else 'لا توجد'}
-
-[A] التقييم السريري والفسيولوجي (ASSESSMENT):
-- العلامات الحيوية: النبض {pat_rec['hr_bpm']} نبضة/دقيقة ({hr_tag}) | الضغط {pat_rec['bp_sys']}/{pat_rec['bp_dia']} ملم زئبق ({bp_tag}) | الأكسجين {pat_rec['spo2_pct']}% ({spo2_tag}) | الحرارة {pat_rec['temp_c']} °C ({temp_tag}) | التنفس {pat_rec['rr_bpm']} /دقيقة ({rr_tag})
-- التشخيص المرجّح الأول: {top_cond_name_display} (قوة الأدلة: {top_cond_conf:.0f}%)
-- علامات الخطورة الحمراء: {len(trace.red_flag_alerts)} علامات مرصودة
-- الاستدلال المنطقي: اكتمل الاستدلال بعد {trace.inference_cycles} دورات وتم تفعيل {len(trace.fired_rules)} قاعدة صورية
-
-[R] التوصيات والبروتوكولات الفورية (RECOMMENDATION):
-{formatted_protocols}
-================================================================================
-"""
-    else:
-        sbar_text = f"""================================================================================
-CLINICAL EMERGENCY TRIAGE SBAR NOTE | IS438 KNOWLEDGE-BASED SYSTEM
-================================================================================
-PATIENT ID: {selected_pid}
-NAME: {p_name} | AGE: {pat_rec['age']} | GENDER: {p_gender}
-RECORDED: {now_str}
-
-[S] SITUATION:
-- Assigned Triage: {trace.triage_level} ({trace.urgency_label})
-- Max Safe Wait: {trace.max_wait_minutes} minutes
-- Target Unit: {trace.recommended_department}
-
-[B] BACKGROUND:
-- Chief Complaint: {p_complaint}
-- Reported Symptoms ({len(pat_syms)}): {', '.join([s['name'] for s in trace.presented_symptoms]) if trace.presented_symptoms else 'None'}
-- Active Comorbidities: {', '.join([rf['name'] for rf in trace.active_risk_factors]) if trace.active_risk_factors else 'None'}
-
-[A] ASSESSMENT:
-- Vitals: HR {pat_rec['hr_bpm']} bpm | BP {pat_rec['bp_sys']}/{pat_rec['bp_dia']} mmHg | SpO2 {pat_rec['spo2_pct']}% | Temp {pat_rec['temp_c']} °C | RR {pat_rec['rr_bpm']}/min
-- Primary Suspected Diagnosis: {trace.suspected_conditions[0]['name'] if trace.suspected_conditions else 'None'} ({top_cond_conf:.0f}% confidence)
-- Red Flags: {len(trace.red_flag_alerts)} detected
-- Multi-Cycle Inference: {trace.inference_cycles} Cycles, {len(trace.fired_rules)} Rules Fired
-
-[R] RECOMMENDATION & ORDERS:
-{chr(10).join([f"- [{p['action_type']}] {p['instruction']} ({p['timeframe']})" for p in trace.protocols]) if trace.protocols else '- Routine outpatient consultation.'}
-================================================================================
-"""
-
-    st.text_area("نموذج تقرير التسليم السريري" if is_ar else "Structured SBAR Note", sbar_text, height=220)
-    st.download_button(
-        "تحميل تقرير التسليم السريري (.txt)" if is_ar else "Download Clinical Handoff Note (.txt)",
-        data=sbar_text,
-        file_name=f"triage_sbar_{selected_pid}.txt",
-        mime="text/plain",
+with st.expander(sbar_header, expanded=True):
+    render_clinical_sbar_section(
+        target_trace=trace,
+        target_pid=selected_pid,
+        target_name=p_name,
+        target_gender=p_gender,
+        target_age=int(pat_rec["age"]),
+        target_complaint=p_complaint,
+        target_rec=pat_rec,
+        ar_mode=is_ar,
+        key_prefix="main",
     )
