@@ -658,6 +658,40 @@ html, body, [class*="css"], .stApp,
     border-left: 4px solid #2563eb;
     background: #f9fbff;
 }}
+
+/* Crisp Light-Mode Contrast for Streamlit Buttons, Expanders & Header */
+[data-testid="stHeader"] {{
+    background: rgba(248, 250, 252, 0.92) !important;
+}}
+.stButton > button,
+.stDownloadButton > button {{
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}}
+.stButton > button:hover,
+.stDownloadButton > button:hover {{
+    background-color: #eff6ff !important;
+    border-color: #2563eb !important;
+    color: #1d4ed8 !important;
+}}
+[data-testid="stExpander"] {{
+    background-color: #ffffff !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 10px !important;
+}}
+[data-testid="stExpander"] summary {{
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    font-weight: 700 !important;
+    border-radius: 9px !important;
+}}
+[data-testid="stExpander"] summary:hover {{
+    background-color: #e2e8f0 !important;
+}}
 </style>
 """
 
@@ -1677,14 +1711,14 @@ with tab5:
         """
     )
 
-    act_c1, act_c2 = st.columns([2.4, 1.2])
+    act_c1, act_c2 = st.columns([2.2, 1.4], vertical_alignment="center")
     with act_c1:
-        promote_lbl = (
-            "اعتماد هذه الحالة في اللوحة الرئيسية لعرض البروتوكولات ومسار الاستدلال وشبكة المعرفة"
-            if is_ar
-            else "Load This Walk-In Case into Full Dashboard (Protocols, Trace & Knowledge Graph)"
+        st.caption(
+            f"{'يتم تحديث التحليل والشبكة تلقائياً • دورات الاستدلال:' if is_ar else 'Live Auto-Updated • Inference:'} {sim_trace.inference_cycles} {'دورات •' if is_ar else 'cycles •'} {len(sim_trace.fired_rules)} {'قاعدة مفعّلة' if is_ar else 'rules fired'}"
         )
-        if st.button(promote_lbl, type="primary", use_container_width=True):
+    with act_c2:
+        pin_lbl = "تثبيت الحالة في القائمة العلوية" if is_ar else "Pin as WALKIN-01 in Top Bar"
+        if st.button(pin_lbl, type="secondary", use_container_width=True):
             complaint_summary = free_text_val.strip() if free_text_val.strip() else (
                 ", ".join([SYM_AR.get(sid, all_symptoms[sid]["name"]) if is_ar else all_symptoms[sid]["name"] for sid in sim_syms]) or ("تقييم طوارئ مباشر" if is_ar else "Walk-in triage assessment")
             )
@@ -1708,26 +1742,97 @@ with tab5:
             st.session_state["active_pid"] = "WALKIN-01"
             st.rerun()
 
-    with act_c2:
-        st.caption(
-            f"{'دورات الاستدلال:' if is_ar else 'Inference:'} {sim_trace.inference_cycles} {'دورات •' if is_ar else 'cycles •'} {len(sim_trace.fired_rules)} {'قاعدة مفعّلة' if is_ar else 'rules fired'}"
-        )
+    sim_exp_lbl = "التفاصيل السريرية الفورية: التشخيص التفريقي، البروتوكولات، القواعد المنطقية وتقرير ISBAR" if is_ar else "Structured Clinical Breakdown: Differential Diagnosis, Protocols, Rules & SBAR"
+    with st.expander(sim_exp_lbl, expanded=True):
+        sp_col1, sp_col2 = st.columns([1.15, 1], gap="medium")
+        with sp_col1:
+            st.markdown(f"##### {'الحالات المشتبه بها' if is_ar else 'Top Suspected Conditions'}")
+            if sim_trace.suspected_conditions:
+                sim_c_rows = []
+                for c in sim_trace.suspected_conditions[:4]:
+                    cname = COND_AR.get(c["condition_id"], c["name"]) if is_ar else c["name"]
+                    ev_pct = int(c["confidence_score"])
+                    bar_col = "#dc2626" if ev_pct >= 75 else ("#ea580c" if ev_pct >= 50 else "#2563eb")
+                    sim_c_rows.append(
+                        f"""<tr>
+                            <td style="font-family:var(--font-mono);font-weight:700;color:#2563eb;">{esc(c['condition_id'])}</td>
+                            <td><strong>{esc(cname)}</strong></td>
+                            <td><span class="vital-tag" style="background:#f1f5f9;color:#0f172a;font-weight:700;">{esc(c['triage_level'])}</span></td>
+                            <td style="width:120px;">
+                                <div style="display:flex;align-items:center;gap:6px;">
+                                    <span style="font-family:var(--font-mono);font-weight:700;font-size:11.5px;">{ev_pct}%</span>
+                                    <div style="flex-grow:1;background:#e2e8f0;border-radius:9999px;height:6px;overflow:hidden;">
+                                        <div style="width:{min(100, ev_pct)}%;background:{bar_col};height:100%;"></div>
+                                    </div>
+                                </div>
+                            </td>
+                        </tr>"""
+                    )
+                st.html(
+                    f"""<div class="pro-table-wrapper"><table class="pro-table">
+                        <thead><tr><th>{'الرمز' if is_ar else 'Code'}</th><th>{'الحالة' if is_ar else 'Condition'}</th><th>ESI</th><th>{'الأدلة' if is_ar else 'Score'}</th></tr></thead>
+                        <tbody>{"".join(sim_c_rows)}</tbody>
+                    </table></div>"""
+                )
+            else:
+                st.info("لا توجد حالات مرضية متطابقة؛ يعتمد الفرز على العلامات الحيوية." if is_ar else "No direct condition match; triage determined by vital-sign rules.")
 
-    sim_exp_lbl = "معاينة فورية للتشخيص التفريقي والبروتوكولات والقواعد المفعّلة لهذه الحالة" if is_ar else "Instant Preview: Differential Diagnosis, Protocols & Fired Rules"
-    with st.expander(sim_exp_lbl, expanded=False):
-        if sim_trace.suspected_conditions:
-            st.markdown(f"**{'أقرب الحالات المشتبه بها:' if is_ar else 'Top Suspected Conditions:'}**")
-            for c in sim_trace.suspected_conditions[:3]:
-                cname = COND_AR.get(c["condition_id"], c["name"]) if is_ar else c["name"]
-                st.write(f"- `{c['condition_id']}` — **{cname}** (`{c['triage_level']}` | `{c['confidence_score']:.0f}%`)")
-        if sim_trace.protocols:
-            st.markdown(f"**{'البروتوكولات المقترحة:' if is_ar else 'Recommended Protocols:'}**")
-            for p in sim_trace.protocols[:4]:
-                pinstr = PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]) if is_ar else p["instruction"]
-                st.write(f"- **[{p['action_type']}]** {pinstr}")
-        st.markdown(f"**{'القواعد المنطقية التي تم تفعيلها:' if is_ar else 'Fired Production Rules:'}**")
-        for r in sim_trace.fired_rules[:8]:
-            st.code(f"[{r.get('cycle', 'Cycle 1')}] {r['rule_id']}: {r['formal_logic']} => {r['consequence']}", language="text")
+        with sp_col2:
+            st.markdown(f"##### {'البروتوكولات والإجراءات الموصى بها' if is_ar else 'Recommended Clinical Orders'}")
+            if sim_trace.protocols:
+                for p in sim_trace.protocols[:4]:
+                    is_contra = p["action_type"] == "CONTRAINDICATION"
+                    is_act = p["action_type"] == "IMMEDIATE_INTERVENTION"
+                    card_cls = "order-contra" if is_contra else ("order-action" if is_act else "order-diag")
+                    badge_bg = "#fee2e2" if is_contra else ("#ffedd5" if is_act else "#dbeafe")
+                    badge_fg = "#991b1b" if is_contra else ("#9a3412" if is_act else "#1e40af")
+                    pinstr = PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]) if is_ar else p["instruction"]
+                    tframe = TIMEFRAME_AR.get(p["timeframe"], p["timeframe"]) if is_ar else p["timeframe"]
+                    st.html(
+                        f'<div class="card-flat {card_cls}" style="padding:8px 12px;margin-bottom:6px;">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+                        f'<strong style="font-size:12.5px;color:#0f172a;">{esc(pinstr)}</strong>'
+                        f'<span style="font-family:var(--font-mono);font-size:10.5px;background:{badge_bg};color:{badge_fg};padding:2px 6px;border-radius:4px;white-space:nowrap;">{esc(p["protocol_id"])}</span>'
+                        f'</div>'
+                        f'<div style="font-size:11px;color:#64748b;margin-top:2px;">{esc(p["action_type"])} • {esc(tframe)}</div>'
+                        f'</div>'
+                    )
+            else:
+                st.caption("استشارة روتينية أو تقييم أولي بالاستقبال." if is_ar else "Routine outpatient evaluation.")
+
+        st.markdown(f"##### {'سجل القواعد الصورية المفعّلة لهذه الحالة' if is_ar else 'Fired Inference Rules Trace'}")
+        sim_rule_rows = []
+        for r in sim_trace.fired_rules:
+            sim_rule_rows.append(
+                f"""<tr>
+                    <td style="font-family:var(--font-mono);font-weight:700;color:#2563eb;white-space:nowrap;">{esc(r["rule_id"])}</td>
+                    <td><span class="vital-tag" style="background:#eff6ff;color:#1d4ed8;white-space:nowrap;">{esc(r.get("cycle", "Cycle 1"))}</span></td>
+                    <td><code style="font-family:var(--font-mono);font-size:11px;color:#0f172a;background:#f1f5f9;padding:2px 6px;border-radius:4px;">{esc(r["formal_logic"])}</code></td>
+                    <td style="font-weight:600;font-size:12px;">{esc(r["consequence"])}</td>
+                </tr>"""
+            )
+        if sim_rule_rows:
+            st.html(
+                f"""<div class="pro-table-wrapper"><table class="pro-table">
+                    <thead><tr><th>{'القاعدة' if is_ar else 'Rule'}</th><th>{'الدورة' if is_ar else 'Cycle'}</th><th>{'الشرط المنطقي (IF)' if is_ar else 'Premise (IF)'}</th><th>{'النتيجة (THEN)' if is_ar else 'Consequence (THEN)'}</th></tr></thead>
+                    <tbody>{"".join(sim_rule_rows)}</tbody>
+                </table></div>"""
+            )
+
+        sim_sbar_lines = [
+            f"WALK-IN CLINICAL TRIAGE SBAR | {sim_patient_name.strip() or 'Walk-In Patient'} ({sim_age}y, {sim_gender})",
+            f"ESI TIER: {sim_trace.triage_level} | TARGET UNIT: {sim_trace.recommended_department} | MAX WAIT: {sim_trace.max_wait_minutes} min",
+            f"VITALS: HR {sim_hr} bpm | BP {sim_bp}/80 mmHg | SpO2 {sim_spo2}% | Temp {sim_temp} C | RR {sim_rr}/min",
+            f"PRIMARY CONDITION: {sim_top}",
+            f"PROTOCOLS: {'; '.join([p['instruction'] for p in sim_trace.protocols]) if sim_trace.protocols else 'Routine assessment'}",
+        ]
+        st.download_button(
+            "تحميل تقرير التسليم السريري لهذه الحالة (.txt)" if is_ar else "Download Walk-In Case SBAR Note (.txt)",
+            data="\n".join(sim_sbar_lines),
+            file_name="triage_sbar_WALKIN-01.txt",
+            mime="text/plain",
+            key="sim_sbar_dl",
+        )
 
     st.markdown(f"##### {'شبكة المعرفة الحية لهذه الحالة (اسحب العقد بحرية 360°)' if is_ar else 'Live Simulated Knowledge Graph (Drag Nodes Freely 360°)'}")
     render_triage_knowledge_graph(
