@@ -99,6 +99,31 @@ class TestMedicalTriageEngine(unittest.TestCase):
         self.assertIn("Cycle 3", cycles_seen)
         self.assertGreater(trace.working_memory_size, 10)
 
+    def test_extract_entities_arabic_free_text(self):
+        syms, risks = self.engine.extract_entities_from_text(
+            "مريض يعاني من ألم بالصدر يمتد إلى الذراع الأيسر مع عرق بارد وضيق تنفس ومريض سكر وضغط"
+        )
+        self.assertIn("SYM01", syms)
+        self.assertIn("SYM02", syms)
+        self.assertIn("SYM03", syms)
+        self.assertIn("SYM21", syms)
+        self.assertIn("RF01", risks)
+        self.assertIn("RF02", risks)
+
+    def test_extract_entities_english_free_text(self):
+        syms, risks = self.engine.extract_entities_from_text(
+            "Sudden throat swelling and hives with wheezing after seafood allergy"
+        )
+        self.assertIn("SYM07", syms)
+        self.assertIn("SYM17", syms)
+        self.assertIn("SYM10", syms)
+        self.assertIn("RF07", risks)
+
+    def test_extract_entities_empty_text(self):
+        syms, risks = self.engine.extract_entities_from_text("   ")
+        self.assertEqual(syms, [])
+        self.assertEqual(risks, [])
+
 
 if __name__ == "__main__":
     unittest.main()

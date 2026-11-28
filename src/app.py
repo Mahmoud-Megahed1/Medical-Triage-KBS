@@ -685,6 +685,15 @@ all_symptoms = engine.get_all_symptoms()
 all_risks = engine.get_all_risk_factors()
 patient_ids = list(patients_map.keys())
 
+if "walkin_patients" not in st.session_state:
+    st.session_state["walkin_patients"] = {}
+if "active_pid" not in st.session_state:
+    st.session_state["active_pid"] = patient_ids[0] if patient_ids else "P01"
+
+all_patient_ids = patient_ids + list(st.session_state["walkin_patients"].keys())
+if st.session_state["active_pid"] not in all_patient_ids:
+    st.session_state["active_pid"] = all_patient_ids[0]
+
 # Reverse symptom name to Arabic lookup map
 SYM_NAME_TO_AR = {s["name"]: SYM_AR.get(sid, s["name"]) for sid, s in all_symptoms.items()}
 
@@ -716,18 +725,25 @@ with col_brand:
         """
     )
 
+def _format_patient_option(pid: str) -> str:
+    if pid in st.session_state["walkin_patients"]:
+        w = st.session_state["walkin_patients"][pid]
+        w_tag = "حالة محاكاة مخصصة" if is_ar else "Walk-In Custom Case"
+        return f"{pid} — {w['record']['name']} ({w_tag})"
+    if is_ar:
+        return f"{pid} — {PATIENTS_AR.get(pid, {}).get('name', patients_map[pid]['name'])}"
+    return f"{pid} — {patients_map[pid]['name']}"
+
 with col_patient:
     patient_label = "اختر سجل المريض" if is_ar else "Select Patient Record"
     selected_pid = st.selectbox(
         patient_label,
-        options=patient_ids,
-        format_func=lambda pid: (
-            f"{pid} — {PATIENTS_AR.get(pid, {}).get('name', patients_map[pid]['name'])}"
-            if is_ar
-            else f"{pid} — {patients_map[pid]['name']}"
-        ),
+        options=all_patient_ids,
+        index=all_patient_ids.index(st.session_state["active_pid"]),
+        format_func=_format_patient_option,
         label_visibility="collapsed",
     )
+    st.session_state["active_pid"] = selected_pid
 
 with col_lang:
     lang_choice = st.segmented_control(
@@ -740,20 +756,38 @@ with col_lang:
         st.session_state.lang = lang_choice
         st.rerun()
 
-pat_rec, pat_syms, pat_risks = engine.get_patient_case(selected_pid)
+if selected_pid in st.session_state["walkin_patients"]:
+    w_entry = st.session_state["walkin_patients"][selected_pid]
+    pat_rec = w_entry["record"]
+    pat_syms = list(w_entry["symptoms"])
+    pat_risks = list(w_entry["risks"])
+    trace = engine.evaluate_custom_case(
+        patient_id=selected_pid,
+        patient_name=pat_rec["name"],
+        age=int(pat_rec["age"]),
+        vitals=pat_rec,
+        symptom_ids=pat_syms,
+        risk_ids=pat_risks,
+    )
+else:
+    pat_rec, pat_syms, pat_risks = engine.get_patient_case(selected_pid)
+    trace = engine.evaluate_patient(selected_pid)
 
-# Evaluate active patient
-trace = engine.evaluate_patient(selected_pid)
 esi_color = ESI_METADATA[trace.triage_level]["color"]
 esi_cls = f"esi-{trace.triage_level.split('-')[-1]}-bg"
 
 # ==============================================================================
 # 2. PATIENT EMR HEADER & VITALS RIBBON
 # ==============================================================================
-p_name = PATIENTS_AR.get(selected_pid, {}).get("name", pat_rec["name"]) if is_ar else pat_rec["name"]
-p_gender = PATIENTS_AR.get(selected_pid, {}).get("gender", pat_rec["gender"]) if is_ar else pat_rec["gender"]
-p_complaint = PATIENTS_AR.get(selected_pid, {}).get("complaint", pat_rec["chief_complaint"]) if is_ar else pat_rec["chief_complaint"]
-p_initials = "".join([part[0] for part in pat_rec["name"].split()[:2]]).upper()
+if selected_pid in st.session_state["walkin_patients"]:
+    p_name = pat_rec["name"]
+    p_gender = ("ذكر" if pat_rec["gender"] in ("M", "ذكر") else "أنثى") if is_ar else pat_rec["gender"]
+    p_complaint = pat_rec["chief_complaint"]
+else:
+    p_name = PATIENTS_AR.get(selected_pid, {}).get("name", pat_rec["name"]) if is_ar else pat_rec["name"]
+    p_gender = PATIENTS_AR.get(selected_pid, {}).get("gender", pat_rec["gender"]) if is_ar else pat_rec["gender"]
+    p_complaint = PATIENTS_AR.get(selected_pid, {}).get("complaint", pat_rec["chief_complaint"]) if is_ar else pat_rec["chief_complaint"]
+p_initials = "".join([part[0] for part in pat_rec["name"].split()[:2]]).upper() or "PT"
 
 # Physiological Vitals evaluation
 hr_tag, hr_c, hr_bg = eval_vital_status("hr", float(pat_rec["hr_bpm"]), is_ar)
@@ -1116,26 +1150,30 @@ with tab3:
         </div>"""
     )
 
-# ------------------------------------------------------------------------------
-# TAB 4: KNOWLEDGE GRAPH (360° FREE DRAG + UNTANGLED EDGES + KARIM STYLE)
-# ------------------------------------------------------------------------------
-with tab4:
-    st.markdown(f"#### {'المخطط الفرعي التفاعلي لشبكة المعرفة السريرية' if is_ar else 'Interactive Clinical Knowledge Graph Subgraph'}")
-
-    p_lbl = "المريض" if is_ar else "Patient"
-    rf_lbl = "عرض خطورة" if is_ar else "Red-Flag Symptom"
-    std_lbl = "عرض اعتيادي" if is_ar else "Standard Symptom"
-    risk_lbl = "عامل خطورة" if is_ar else "Risk Factor"
-    cond_lbl = "حالة مرضية" if is_ar else "Condition"
-    proto_lbl = "بروتوكول علاجي" if is_ar else "Clinical Protocol"
+def render_triage_knowledge_graph(
+    target_trace,
+    target_pid: str,
+    target_name: str,
+    target_rec: dict,
+    ar_mode: bool,
+    key_prefix: str = "main",
+    height_px: int = 560,
+):
+    """Render interactive 360-deg free-drag PyVis Knowledge Graph for any patient trace."""
+    p_lbl = "المريض" if ar_mode else "Patient"
+    rf_lbl = "عرض خطورة" if ar_mode else "Red-Flag Symptom"
+    std_lbl = "عرض اعتيادي" if ar_mode else "Standard Symptom"
+    risk_lbl = "عامل خطورة" if ar_mode else "Risk Factor"
+    cond_lbl = "حالة مرضية" if ar_mode else "Condition"
+    proto_lbl = "بروتوكول علاجي" if ar_mode else "Clinical Protocol"
 
     kg_ctrl1, kg_ctrl2, kg_ctrl3 = st.columns(3)
     with kg_ctrl1:
-        kg_show_edges = st.checkbox("إظهار مسميات العلاقات" if is_ar else "Show Edge Labels", value=True, key="kg_edge_lbls")
+        kg_show_edges = st.checkbox("إظهار مسميات العلاقات" if ar_mode else "Show Edge Labels", value=True, key=f"{key_prefix}_kg_edge_lbls")
     with kg_ctrl2:
-        kg_show_protos = st.checkbox("إظهار طبقة البروتوكولات" if is_ar else "Include Clinical Protocols", value=False, key="kg_protos")
+        kg_show_protos = st.checkbox("إظهار طبقة البروتوكولات" if ar_mode else "Include Clinical Protocols", value=(key_prefix == "sim"), key=f"{key_prefix}_kg_protos")
     with kg_ctrl3:
-        kg_physics = st.checkbox("تنافر تلقائي لفك التشابك" if is_ar else "Auto-Repulsion Physics", value=False, key="kg_physics")
+        kg_physics = st.checkbox("تنافر تلقائي لفك التشابك" if ar_mode else "Auto-Repulsion Physics", value=False, key=f"{key_prefix}_kg_physics")
 
     proto_legend_html = f'<span><span style="color:#0284c7;">■</span> <strong>{proto_lbl}</strong></span>' if kg_show_protos else ""
     st.html(
@@ -1154,7 +1192,7 @@ with tab4:
     try:
         from pyvis.network import Network
 
-        net = Network(height="580px", width="100%", bgcolor="#fcfdff", font_color="#0f172a")
+        net = Network(height=f"{height_px}px", width="100%", bgcolor="#fcfdff", font_color="#0f172a")
         physics_cfg = (
             """
             "physics": {
@@ -1227,12 +1265,11 @@ with tab4:
         x_cond = 210
         x_proto = 560
 
-        p_display_name = p_name if is_ar else pat_rec["name"]
-        p_node = f"pat_{selected_pid}"
+        p_node = f"pat_{target_pid}"
         net.add_node(
             p_node,
-            label=f"{p_display_name}\n({selected_pid})",
-            title=f"Patient: {p_display_name} | HR: {pat_rec['hr_bpm']} | SpO2: {pat_rec['spo2_pct']}%",
+            label=f"{target_name}\n({target_pid})",
+            title=f"Patient: {target_name} | HR: {target_rec['hr_bpm']} | SpO2: {target_rec['spo2_pct']}%",
             x=x_pat,
             y=0,
             color={"background": "#2563eb", "border": "#1d4ed8"},
@@ -1243,16 +1280,15 @@ with tab4:
 
         edge_font = {"color": "#1e293b", "size": 10, "background": "#fcfdff", "strokeWidth": 2, "strokeColor": "#fcfdff"}
 
-        # Stack Symptoms + Risk Factors cleanly on Level 1 (free to drag 360° after load)
-        mid_nodes = [("SYM", s) for s in trace.presented_symptoms] + [("RISK", rf) for rf in trace.active_risk_factors]
+        mid_nodes = [("SYM", s) for s in target_trace.presented_symptoms] + [("RISK", rf) for rf in target_trace.active_risk_factors]
         for idx, (kind, obj) in enumerate(mid_nodes):
             y_pos = _cy(idx, len(mid_nodes), step=105)
             if kind == "SYM":
                 s = obj
                 s_node = f"sym_{s['symptom_id']}"
                 s_col = "#dc2626" if s["is_red_flag"] else "#059669"
-                s_label = SYM_AR.get(s["symptom_id"], s["name"]) if is_ar else s["name"]
-                edge_lbl = ("يعاني من" if is_ar else "PRESENTS") if kg_show_edges else ""
+                s_label = SYM_AR.get(s["symptom_id"], s["name"]) if ar_mode else s["name"]
+                edge_lbl = ("يعاني من" if ar_mode else "PRESENTS") if kg_show_edges else ""
                 net.add_node(
                     s_node,
                     label=s_label,
@@ -1268,8 +1304,8 @@ with tab4:
             else:
                 rf = obj
                 r_node = f"rf_{rf['risk_id']}"
-                r_label = RISK_AR.get(rf["risk_id"], rf["name"]) if is_ar else rf["name"]
-                edge_lbl = ("عامل خطورة" if is_ar else "HAS_RISK") if kg_show_edges else ""
+                r_label = RISK_AR.get(rf["risk_id"], rf["name"]) if ar_mode else rf["name"]
+                edge_lbl = ("عامل خطورة" if ar_mode else "HAS_RISK") if kg_show_edges else ""
                 net.add_node(
                     r_node,
                     label=r_label,
@@ -1283,10 +1319,10 @@ with tab4:
                 )
                 net.add_edge(p_node, r_node, label=edge_lbl, title="HAS_RISK_FACTOR", color="#d97706", width=1.8, dashes=True, font=edge_font)
 
-        top_conds = trace.suspected_conditions[:4]
+        top_conds = target_trace.suspected_conditions[:4]
         for idx, c in enumerate(top_conds):
             c_node = f"cond_{c['condition_id']}"
-            c_label = COND_AR.get(c["condition_id"], c["name"]) if is_ar else c["name"]
+            c_label = COND_AR.get(c["condition_id"], c["name"]) if ar_mode else c["name"]
             net.add_node(
                 c_node,
                 label=f"{c_label}\n[{c['triage_level']} • {c['confidence_score']:.0f}%]",
@@ -1300,25 +1336,25 @@ with tab4:
                 shapeProperties={"borderRadius": 8},
                 font={"color": "#ffffff", "size": 11, "bold": True},
             )
-            ind_lbl = ("يشير إلى" if is_ar else "INDICATES") if kg_show_edges else ""
-            for s in trace.presented_symptoms:
+            ind_lbl = ("يشير إلى" if ar_mode else "INDICATES") if kg_show_edges else ""
+            for s in target_trace.presented_symptoms:
                 if s["name"] in c["matched_symptoms"]:
                     net.add_edge(f"sym_{s['symptom_id']}", c_node, label=ind_lbl, title="INDICATES", color="#7c3aed", width=1.6, font=edge_font)
-            for esc_item in trace.risk_escalations:
+            for esc_item in target_trace.risk_escalations:
                 if esc_item["condition_id"] == c["condition_id"]:
-                    esc_lbl = (f"يضاعف +{esc_item['points']}" if is_ar else f"ESCALATES +{esc_item['points']}") if kg_show_edges else ""
+                    esc_lbl = (f"يضاعف +{esc_item['points']}" if ar_mode else f"ESCALATES +{esc_item['points']}") if kg_show_edges else ""
                     net.add_edge(f"rf_{esc_item['risk_id']}", c_node, label=esc_lbl, title=esc_item["rationale"], color="#d97706", width=1.8, dashes=True, font=edge_font)
 
-        if kg_show_protos and trace.protocols:
+        if kg_show_protos and target_trace.protocols:
             cond_name_to_id = {c["name"]: c["condition_id"] for c in top_conds}
-            shown_protos = trace.protocols[:5]
+            shown_protos = target_trace.protocols[:5]
             for idx, p in enumerate(shown_protos):
                 p_id_node = f"proto_{p['protocol_id']}"
                 is_contra = p["action_type"] == "CONTRAINDICATION"
                 p_col = "#dc2626" if is_contra else "#0284c7"
                 p_bg = "#fef2f2" if is_contra else "#f0f9ff"
                 p_fg = "#991b1b" if is_contra else "#0c4a6e"
-                raw_instr = PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]) if is_ar else p["instruction"]
+                raw_instr = PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]) if ar_mode else p["instruction"]
                 short_instr = raw_instr[:38] + ("..." if len(raw_instr) > 38 else "")
                 net.add_node(
                     p_id_node,
@@ -1334,17 +1370,17 @@ with tab4:
                 )
                 parent_cid = cond_name_to_id.get(p["condition_name"])
                 if parent_cid:
-                    plbl = (("ممنوع" if is_contra else "إجراء") if is_ar else ("CONTRAINDICATED" if is_contra else "PROTOCOL")) if kg_show_edges else ""
+                    plbl = (("ممنوع" if is_contra else "إجراء") if ar_mode else ("CONTRAINDICATED" if is_contra else "PROTOCOL")) if kg_show_edges else ""
                     net.add_edge(f"cond_{parent_cid}", p_id_node, label=plbl, title=p["action_type"], color=p_col, width=1.6, dashes=[4, 4] if is_contra else False, font=edge_font)
 
-        graph_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "graph_triage.html")
+        graph_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"graph_triage_{key_prefix}.html")
         net.save_graph(graph_path)
         with open(graph_path, "r", encoding="utf-8") as f:
             gh = f.read()
 
-        hint_txt = "اسحب أي عقدة بحرية 360°" if is_ar else "Drag any node freely in 360°"
-        fit_lbl = "توسيط" if is_ar else "Fit View"
-        rst_lbl = "إعادة الترتيب" if is_ar else "Reset Layout"
+        hint_txt = "اسحب أي عقدة بحرية 360°" if ar_mode else "Drag any node freely in 360°"
+        fit_lbl = "توسيط" if ar_mode else "Fit View"
+        rst_lbl = "إعادة الترتيب" if ar_mode else "Reset Layout"
 
         fit_js = f"""
 <style>
@@ -1449,56 +1485,120 @@ function kgReset(){{
 """
         gh = gh.replace("<body>", "<body>")
         gh = gh.replace("</body>", fit_js + "</body>")
-        components.html(gh, height=600)
+        components.html(gh, height=height_px + 20)
     except Exception as e:
         st.warning(f"Unable to render graph: {e}")
 
+
 # ------------------------------------------------------------------------------
-# TAB 5: WALK-IN SIMULATOR
+# TAB 4: KNOWLEDGE GRAPH (360° FREE DRAG + UNTANGLED EDGES + KARIM STYLE)
+# ------------------------------------------------------------------------------
+with tab4:
+    st.markdown(f"#### {'المخطط الفرعي التفاعلي لشبكة المعرفة السريرية' if is_ar else 'Interactive Clinical Knowledge Graph Subgraph'}")
+    render_triage_knowledge_graph(
+        target_trace=trace,
+        target_pid=selected_pid,
+        target_name=(p_name if is_ar else pat_rec["name"]),
+        target_rec=pat_rec,
+        ar_mode=is_ar,
+        key_prefix="main",
+        height_px=580,
+    )
+
+# ------------------------------------------------------------------------------
+# TAB 5: WALK-IN SIMULATOR (ANY CUSTOM PATIENT + TEXT LINKER + FULL PROMOTION)
 # ------------------------------------------------------------------------------
 with tab5:
-    st.markdown(f"#### {'محاكي فرز الحالات الطارئة الجديد' if is_ar else 'Live Walk-In Triage Simulator'}")
+    st.markdown(f"#### {'محاكي فرز الحالات الطارئة الجديد (تقييم أي حالة مخصصة)' if is_ar else 'Live Walk-In Triage Simulator (Evaluate Any Custom Case)'}")
+
+    if "sim_initialized_pid" not in st.session_state:
+        st.session_state["sim_initialized_pid"] = None
+    if st.session_state["sim_initialized_pid"] != selected_pid:
+        st.session_state["sim_initialized_pid"] = selected_pid
+        st.session_state["sim_name"] = "حالة طوارئ جديدة" if is_ar else "Walk-In Patient"
+        st.session_state["sim_gender"] = "M"
+        st.session_state["sim_age"] = int(pat_rec["age"])
+        st.session_state["sim_hr"] = int(pat_rec["hr_bpm"])
+        st.session_state["sim_bp"] = int(pat_rec["bp_sys"])
+        st.session_state["sim_spo2"] = int(pat_rec["spo2_pct"])
+        st.session_state["sim_temp"] = float(pat_rec["temp_c"])
+        st.session_state["sim_rr"] = int(pat_rec["rr_bpm"])
+        st.session_state["sim_syms"] = list(pat_syms)
+        st.session_state["sim_risks"] = list(pat_risks)
+        st.session_state["sim_free_text"] = ""
+
+    # Free-text complaint parser ("From Strings to Things")
+    ft_col1, ft_col2 = st.columns([3.2, 1], vertical_alignment="bottom")
+    with ft_col1:
+        ft_label = (
+            "اكتب شكوى المريض بحرية (عربي أو إنجليزي) لاستخراج الأعراض تلقائياً من قاعدة المعرفة"
+            if is_ar
+            else "Describe Patient Complaint in Free Text (Arabic/English) to Link KG Symptoms"
+        )
+        ft_placeholder = (
+            "مثال: مريض عنده ألم ضاغط في الصدر يمتد للذراع الأيسر مع عرق بارد وضيق تنفس ومريض سكر..."
+            if is_ar
+            else "e.g., crushing chest pain radiating to left arm with cold sweat, dyspnea, and diabetes..."
+        )
+        free_text_val = st.text_input(ft_label, placeholder=ft_placeholder, key="sim_free_text")
+    with ft_col2:
+        extract_btn_lbl = "استخراج الأعراض من النص" if is_ar else "Extract from Text"
+        if st.button(extract_btn_lbl, use_container_width=True):
+            ex_syms, ex_risks = engine.extract_entities_from_text(free_text_val)
+            st.session_state["sim_syms"] = ex_syms
+            st.session_state["sim_risks"] = ex_risks
+            if ex_syms or ex_risks:
+                st.toast(
+                    f"{'تم ربط' if is_ar else 'Linked'} {len(ex_syms)} {'أعراض و' if is_ar else 'symptoms &'} {len(ex_risks)} {'عوامل خطورة' if is_ar else 'risk factors'}"
+                )
+            else:
+                st.warning("لم يتم العثور على كلمات مفتاحية مطابقة في قاعدة المعرفة؛ اختر الأعراض يدوياً أدناه." if is_ar else "No matching KG keywords found; please select symptoms manually below.")
 
     presets_en = ["Code STEMI", "Septic Shock", "Acute Asthma", "Appendicitis", "Mild URI"]
     presets_ar = ["جلطة قلبية حادة", "صدمة إنتانية", "أزمة ربو حادة", "التهاب الزائدة", "نزلة برد بسيطة"]
     preset_options = presets_ar if is_ar else presets_en
 
-    preset_label = "تحميل سيناريو سريري جاهز:" if is_ar else "Load Clinical Scenario Preset:"
+    preset_label = "أو اختر سيناريو سريري جاهزاً للتجربة السريعة:" if is_ar else "Or Load a Clinical Scenario Preset:"
     preset_choice = st.pills(
         preset_label,
         options=preset_options,
         default=None,
+        key="sim_preset_pills",
     )
 
-    p_age = int(pat_rec["age"])
-    p_hr = int(pat_rec["hr_bpm"])
-    p_bp = int(pat_rec["bp_sys"])
-    p_spo2 = int(pat_rec["spo2_pct"])
-    p_temp = float(pat_rec["temp_c"])
-    p_rr = int(pat_rec["rr_bpm"])
-    p_syms = list(pat_syms)
-    p_risks = list(pat_risks)
+    if "last_applied_preset" not in st.session_state:
+        st.session_state["last_applied_preset"] = None
+    if preset_choice and preset_choice != st.session_state["last_applied_preset"]:
+        st.session_state["last_applied_preset"] = preset_choice
+        if preset_choice in ("Code STEMI", "جلطة قلبية حادة"):
+            st.session_state["sim_age"], st.session_state["sim_hr"], st.session_state["sim_bp"], st.session_state["sim_spo2"], st.session_state["sim_temp"], st.session_state["sim_rr"] = 62, 118, 165, 93, 37.1, 24
+            st.session_state["sim_syms"] = ["SYM01", "SYM02", "SYM03", "SYM21"]
+            st.session_state["sim_risks"] = ["RF01", "RF02"]
+        elif preset_choice in ("Septic Shock", "صدمة إنتانية"):
+            st.session_state["sim_age"], st.session_state["sim_hr"], st.session_state["sim_bp"], st.session_state["sim_spo2"], st.session_state["sim_temp"], st.session_state["sim_rr"] = 71, 130, 84, 88, 39.6, 29
+            st.session_state["sim_syms"] = ["SYM09", "SYM18", "SYM22"]
+            st.session_state["sim_risks"] = ["RF02", "RF08"]
+        elif preset_choice in ("Acute Asthma", "أزمة ربو حادة"):
+            st.session_state["sim_age"], st.session_state["sim_hr"], st.session_state["sim_bp"], st.session_state["sim_spo2"], st.session_state["sim_temp"], st.session_state["sim_rr"] = 35, 112, 130, 91, 37.0, 26
+            st.session_state["sim_syms"] = ["SYM03", "SYM10"]
+            st.session_state["sim_risks"] = ["RF06"]
+        elif preset_choice in ("Appendicitis", "التهاب الزائدة"):
+            st.session_state["sim_age"], st.session_state["sim_hr"], st.session_state["sim_bp"], st.session_state["sim_spo2"], st.session_state["sim_temp"], st.session_state["sim_rr"] = 22, 92, 120, 99, 38.2, 18
+            st.session_state["sim_syms"] = ["SYM08", "SYM24", "SYM09"]
+            st.session_state["sim_risks"] = []
+        elif preset_choice in ("Mild URI", "نزلة برد بسيطة"):
+            st.session_state["sim_age"], st.session_state["sim_hr"], st.session_state["sim_bp"], st.session_state["sim_spo2"], st.session_state["sim_temp"], st.session_state["sim_rr"] = 26, 76, 116, 99, 37.2, 15
+            st.session_state["sim_syms"] = ["SYM15", "SYM16", "SYM23"]
+            st.session_state["sim_risks"] = []
+        st.rerun()
 
-    if preset_choice in ("Code STEMI", "جلطة قلبية حادة"):
-        p_age, p_hr, p_bp, p_spo2, p_temp, p_rr = 62, 118, 165, 93, 37.1, 24
-        p_syms = ["SYM01", "SYM02", "SYM03", "SYM21"]
-        p_risks = ["RF01", "RF02"]
-    elif preset_choice in ("Septic Shock", "صدمة إنتانية"):
-        p_age, p_hr, p_bp, p_spo2, p_temp, p_rr = 71, 130, 84, 88, 39.6, 29
-        p_syms = ["SYM09", "SYM18", "SYM22"]
-        p_risks = ["RF02", "RF08"]
-    elif preset_choice in ("Acute Asthma", "أزمة ربو حادة"):
-        p_age, p_hr, p_bp, p_spo2, p_temp, p_rr = 35, 112, 130, 91, 37.0, 26
-        p_syms = ["SYM03", "SYM10"]
-        p_risks = ["RF06"]
-    elif preset_choice in ("Appendicitis", "التهاب الزائدة"):
-        p_age, p_hr, p_bp, p_spo2, p_temp, p_rr = 22, 92, 120, 99, 38.2, 18
-        p_syms = ["SYM08", "SYM24", "SYM09"]
-        p_risks = []
-    elif preset_choice in ("Mild URI", "نزلة برد بسيطة"):
-        p_age, p_hr, p_bp, p_spo2, p_temp, p_rr = 26, 76, 116, 99, 37.2, 15
-        p_syms = ["SYM15", "SYM16", "SYM23"]
-        p_risks = []
+    meta_c1, meta_c2, meta_c3 = st.columns([1.6, 0.8, 0.8])
+    with meta_c1:
+        sim_patient_name = st.text_input("اسم المريض" if is_ar else "Walk-In Patient Name", key="sim_name")
+    with meta_c2:
+        sim_gender = st.selectbox("الجنس" if is_ar else "Sex", options=["M", "F"], key="sim_gender")
+    with meta_c3:
+        sim_age = st.number_input("عمر المريض" if is_ar else "Patient Age", min_value=1, max_value=110, key="sim_age")
 
     s_col1, s_col2 = st.columns([1.3, 1])
     with s_col1:
@@ -1506,7 +1606,7 @@ with tab5:
         sim_syms = st.multiselect(
             lbl_syms_input,
             options=list(all_symptoms.keys()),
-            default=p_syms,
+            key="sim_syms",
             format_func=lambda sid: (
                 f"{sid} — {SYM_AR.get(sid, all_symptoms[sid]['name'])} {'[علامة خطورة]' if all_symptoms[sid]['is_red_flag'] else ''}"
                 if is_ar
@@ -1517,7 +1617,7 @@ with tab5:
         sim_risks = st.multiselect(
             lbl_risks_input,
             options=list(all_risks.keys()),
-            default=p_risks,
+            key="sim_risks",
             format_func=lambda rid: (
                 f"{rid} — {RISK_AR.get(rid, all_risks[rid]['name'])}"
                 if is_ar
@@ -1525,19 +1625,18 @@ with tab5:
             ),
         )
     with s_col2:
-        sim_age = st.number_input("عمر المريض" if is_ar else "Patient Age", min_value=1, max_value=110, value=p_age)
         v_sub1, v_sub2 = st.columns(2)
         with v_sub1:
-            sim_spo2 = st.number_input("نسبة الأكسجين SpO2 %" if is_ar else "SpO2 %", min_value=50, max_value=100, value=p_spo2)
-            sim_bp = st.number_input("الضغط الانقباضي" if is_ar else "Systolic BP", min_value=50, max_value=260, value=p_bp)
+            sim_spo2 = st.number_input("نسبة الأكسجين SpO2 %" if is_ar else "SpO2 %", min_value=50, max_value=100, key="sim_spo2")
+            sim_bp = st.number_input("الضغط الانقباضي" if is_ar else "Systolic BP", min_value=50, max_value=260, key="sim_bp")
         with v_sub2:
-            sim_hr = st.number_input("معدل النبض" if is_ar else "Heart Rate", min_value=20, max_value=220, value=p_hr)
-            sim_temp = st.number_input("الحرارة °C" if is_ar else "Temp °C", min_value=34.0, max_value=43.0, value=p_temp, step=0.1)
-        sim_rr = st.number_input("معدل التنفس /min" if is_ar else "Resp Rate (/min)", min_value=8, max_value=50, value=p_rr)
+            sim_hr = st.number_input("معدل النبض" if is_ar else "Heart Rate", min_value=20, max_value=220, key="sim_hr")
+            sim_temp = st.number_input("الحرارة °C" if is_ar else "Temp °C", min_value=34.0, max_value=43.0, step=0.1, key="sim_temp")
+        sim_rr = st.number_input("معدل التنفس /min" if is_ar else "Resp Rate (/min)", min_value=8, max_value=50, key="sim_rr")
 
     sim_trace = engine.evaluate_custom_case(
-        patient_id="SIM-WALKIN",
-        patient_name="Walk-In Simulated Patient",
+        patient_id="WALKIN-01",
+        patient_name=sim_patient_name or ("حالة محاكاة جديدة" if is_ar else "Walk-In Simulated Patient"),
         age=int(sim_age),
         vitals={
             "hr_bpm": int(sim_hr),
@@ -1554,8 +1653,8 @@ with tab5:
     sim_esi_col = ESI_METADATA[sim_trace.triage_level]["color"]
     sim_top = (
         COND_AR.get(sim_trace.suspected_conditions[0]["condition_id"], sim_trace.suspected_conditions[0]["name"])
-        if sim_trace.suspected_conditions
-        else ("قيد التقييم" if is_ar else "Under Evaluation")
+        if (is_ar and sim_trace.suspected_conditions)
+        else (sim_trace.suspected_conditions[0]["name"] if sim_trace.suspected_conditions else ("تقييم حسب العلامات الحيوية" if is_ar else "Vital-Sign / General Evaluation"))
     )
     sim_urgency_lbl = ESI_AR.get(sim_trace.triage_level, sim_trace.urgency_label) if is_ar else sim_trace.urgency_label
     sim_dept_lbl = DEPT_AR.get(sim_trace.recommended_department, sim_trace.recommended_department) if is_ar else sim_trace.recommended_department
@@ -1578,6 +1677,75 @@ with tab5:
         """
     )
 
+    act_c1, act_c2 = st.columns([2.4, 1.2])
+    with act_c1:
+        promote_lbl = (
+            "اعتماد هذه الحالة في اللوحة الرئيسية لعرض البروتوكولات ومسار الاستدلال وشبكة المعرفة"
+            if is_ar
+            else "Load This Walk-In Case into Full Dashboard (Protocols, Trace & Knowledge Graph)"
+        )
+        if st.button(promote_lbl, type="primary", use_container_width=True):
+            complaint_summary = free_text_val.strip() if free_text_val.strip() else (
+                ", ".join([SYM_AR.get(sid, all_symptoms[sid]["name"]) if is_ar else all_symptoms[sid]["name"] for sid in sim_syms]) or ("تقييم طوارئ مباشر" if is_ar else "Walk-in triage assessment")
+            )
+            st.session_state["walkin_patients"]["WALKIN-01"] = {
+                "record": {
+                    "patient_id": "WALKIN-01",
+                    "name": sim_patient_name.strip() or ("حالة محاكاة جديدة" if is_ar else "Walk-In Patient"),
+                    "age": int(sim_age),
+                    "gender": sim_gender,
+                    "chief_complaint": complaint_summary,
+                    "hr_bpm": int(sim_hr),
+                    "bp_sys": int(sim_bp),
+                    "bp_dia": 80,
+                    "spo2_pct": int(sim_spo2),
+                    "temp_c": float(sim_temp),
+                    "rr_bpm": int(sim_rr),
+                },
+                "symptoms": list(sim_syms),
+                "risks": list(sim_risks),
+            }
+            st.session_state["active_pid"] = "WALKIN-01"
+            st.rerun()
+
+    with act_c2:
+        st.caption(
+            f"{'دورات الاستدلال:' if is_ar else 'Inference:'} {sim_trace.inference_cycles} {'دورات •' if is_ar else 'cycles •'} {len(sim_trace.fired_rules)} {'قاعدة مفعّلة' if is_ar else 'rules fired'}"
+        )
+
+    sim_exp_lbl = "معاينة فورية للتشخيص التفريقي والبروتوكولات والقواعد المفعّلة لهذه الحالة" if is_ar else "Instant Preview: Differential Diagnosis, Protocols & Fired Rules"
+    with st.expander(sim_exp_lbl, expanded=False):
+        if sim_trace.suspected_conditions:
+            st.markdown(f"**{'أقرب الحالات المشتبه بها:' if is_ar else 'Top Suspected Conditions:'}**")
+            for c in sim_trace.suspected_conditions[:3]:
+                cname = COND_AR.get(c["condition_id"], c["name"]) if is_ar else c["name"]
+                st.write(f"- `{c['condition_id']}` — **{cname}** (`{c['triage_level']}` | `{c['confidence_score']:.0f}%`)")
+        if sim_trace.protocols:
+            st.markdown(f"**{'البروتوكولات المقترحة:' if is_ar else 'Recommended Protocols:'}**")
+            for p in sim_trace.protocols[:4]:
+                pinstr = PROTOCOLS_AR.get(p["protocol_id"], p["instruction"]) if is_ar else p["instruction"]
+                st.write(f"- **[{p['action_type']}]** {pinstr}")
+        st.markdown(f"**{'القواعد المنطقية التي تم تفعيلها:' if is_ar else 'Fired Production Rules:'}**")
+        for r in sim_trace.fired_rules[:8]:
+            st.code(f"[{r.get('cycle', 'Cycle 1')}] {r['rule_id']}: {r['formal_logic']} => {r['consequence']}", language="text")
+
+    st.markdown(f"##### {'شبكة المعرفة الحية لهذه الحالة (اسحب العقد بحرية 360°)' if is_ar else 'Live Simulated Knowledge Graph (Drag Nodes Freely 360°)'}")
+    render_triage_knowledge_graph(
+        target_trace=sim_trace,
+        target_pid="WALKIN-01",
+        target_name=(sim_patient_name.strip() or ("حالة محاكاة جديدة" if is_ar else "Walk-In Patient")),
+        target_rec={
+            "hr_bpm": int(sim_hr),
+            "bp_sys": int(sim_bp),
+            "spo2_pct": int(sim_spo2),
+            "temp_c": float(sim_temp),
+            "rr_bpm": int(sim_rr),
+        },
+        ar_mode=is_ar,
+        key_prefix="sim",
+        height_px=520,
+    )
+
 # ==============================================================================
 # CLINICAL SBAR SUMMARY HANDOFF NOTE
 # ==============================================================================
@@ -1586,10 +1754,12 @@ sbar_header = "تقرير التسليم السريري للمريض (نموذج
 with st.expander(sbar_header, expanded=False):
     now_str = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
     
+    top_cond_conf = trace.suspected_conditions[0]["confidence_score"] if trace.suspected_conditions else 0.0
+
     if is_ar:
         syms_display = [SYM_NAME_TO_AR.get(s["name"], s["name"]) for s in trace.presented_symptoms]
         risks_display = [RISK_AR.get(rf["risk_id"], rf["name"]) for rf in trace.active_risk_factors]
-        top_cond_name_display = COND_AR.get(trace.suspected_conditions[0]["condition_id"], trace.suspected_conditions[0]["name"]) if trace.suspected_conditions else 'لا يوجد'
+        top_cond_name_display = COND_AR.get(trace.suspected_conditions[0]["condition_id"], trace.suspected_conditions[0]["name"]) if trace.suspected_conditions else 'تقييم سريري عام'
         target_dept_display = DEPT_AR.get(trace.recommended_department, trace.recommended_department)
         target_disp_display = DISPOSITION_AR.get(trace.disposition, trace.disposition)
         
@@ -1614,12 +1784,12 @@ with st.expander(sbar_header, expanded=False):
 
 [B] الخلفية المرضية (BACKGROUND):
 - الشكوى الرئيسية: "{p_complaint}"
-- الأعراض المسجلة ({len(pat_syms)}): {', '.join(syms_display)}
+- الأعراض المسجلة ({len(pat_syms)}): {', '.join(syms_display) if syms_display else 'لا توجد أعراض محددة'}
 - الأمراض المزمنة النشطة ({len(pat_risks)}): {', '.join(risks_display) if risks_display else 'لا توجد'}
 
 [A] التقييم السريري والفسيولوجي (ASSESSMENT):
 - العلامات الحيوية: النبض {pat_rec['hr_bpm']} نبضة/دقيقة ({hr_tag}) | الضغط {pat_rec['bp_sys']}/{pat_rec['bp_dia']} ملم زئبق ({bp_tag}) | الأكسجين {pat_rec['spo2_pct']}% ({spo2_tag}) | الحرارة {pat_rec['temp_c']} °C ({temp_tag}) | التنفس {pat_rec['rr_bpm']} /دقيقة ({rr_tag})
-- التشخيص المرجّح الأول: {top_cond_name_display} (قوة الأدلة: {trace.suspected_conditions[0]['confidence_score']:.0f}%)
+- التشخيص المرجّح الأول: {top_cond_name_display} (قوة الأدلة: {top_cond_conf:.0f}%)
 - علامات الخطورة الحمراء: {len(trace.red_flag_alerts)} علامات مرصودة
 - الاستدلال المنطقي: اكتمل الاستدلال بعد {trace.inference_cycles} دورات وتم تفعيل {len(trace.fired_rules)} قاعدة صورية
 
@@ -1642,12 +1812,12 @@ RECORDED: {now_str}
 
 [B] BACKGROUND:
 - Chief Complaint: {p_complaint}
-- Reported Symptoms ({len(pat_syms)}): {', '.join([s['name'] for s in trace.presented_symptoms])}
+- Reported Symptoms ({len(pat_syms)}): {', '.join([s['name'] for s in trace.presented_symptoms]) if trace.presented_symptoms else 'None'}
 - Active Comorbidities: {', '.join([rf['name'] for rf in trace.active_risk_factors]) if trace.active_risk_factors else 'None'}
 
 [A] ASSESSMENT:
 - Vitals: HR {pat_rec['hr_bpm']} bpm | BP {pat_rec['bp_sys']}/{pat_rec['bp_dia']} mmHg | SpO2 {pat_rec['spo2_pct']}% | Temp {pat_rec['temp_c']} °C | RR {pat_rec['rr_bpm']}/min
-- Primary Suspected Diagnosis: {trace.suspected_conditions[0]['name'] if trace.suspected_conditions else 'None'} ({trace.suspected_conditions[0]['confidence_score']:.0f}% confidence)
+- Primary Suspected Diagnosis: {trace.suspected_conditions[0]['name'] if trace.suspected_conditions else 'None'} ({top_cond_conf:.0f}% confidence)
 - Red Flags: {len(trace.red_flag_alerts)} detected
 - Multi-Cycle Inference: {trace.inference_cycles} Cycles, {len(trace.fired_rules)} Rules Fired
 

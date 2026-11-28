@@ -11,6 +11,7 @@ Architecture:
 """
 
 import os
+import re
 import csv
 from dataclasses import dataclass
 from typing import Dict, List, Any, Optional, Tuple, Callable, Set
@@ -879,3 +880,72 @@ class MedicalTriageEngine:
             )
 
         return trace
+
+    @staticmethod
+    def _normalize_clinical_text(text: str) -> str:
+        """Normalize Arabic & English clinical text for deterministic keyword-to-node linking."""
+        cleaned = text.lower().strip()
+        # Strip Arabic diacritics (tashkeel) and tatweel
+        cleaned = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", cleaned)
+        cleaned = cleaned.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+        cleaned = cleaned.replace("ة", "ه").replace("ى", "ي")
+        return cleaned
+
+    def extract_entities_from_text(self, text: str) -> Tuple[List[str], List[str]]:
+        """Map free-text patient complaints (Arabic/English) to Symptom & RiskFactor KG IDs (From Strings to Things)."""
+        norm = self._normalize_clinical_text(text)
+        if not norm:
+            return [], []
+
+        symptom_keywords: Dict[str, List[str]] = {
+            "SYM01": ["chest pain", "crushing chest", "chest pressure", "الم بالصدر", "الم في الصدر", "الم صدر", "وجع صدر", "وجع في الصدر", "ضغط في الصدر", "عصره في الصدر", "صدري بيوجعني"],
+            "SYM02": ["left arm", "jaw pain", "radiating pain", "الذراع الايسر", "كتف ايسر", "كتفي الشمال", "دراعي الشمال", "الذراع الشمال", "فك", "الفك"],
+            "SYM03": ["shortness of breath", "difficulty breathing", "dyspnea", "breathless", "ضيق تنفس", "ضيق في التنفس", "مش قادر اتنفس", "مخنوق", "كرشه نفس", "نهجان"],
+            "SYM04": ["facial droop", "arm weakness", "numbness", "weakness one side", "اعوجاج الوجه", "اعوجاج الفم", "تنميل", "ثقل في اليد", "ضعف طرف", "شلل"],
+            "SYM05": ["slurred speech", "speech difficulty", "confusion", "trouble speaking", "ثقل اللسان", "تلعثم", "مش عارف يتكلم", "تهتهه", "لخبطه في الكلام"],
+            "SYM06": ["neck stiffness", "stiff neck", "photophobia", "تيبس الرقبه", "تصلب الرقبه", "رقبتي ناشفه", "حساسيه للضوء", "النور بيوجع عيني"],
+            "SYM07": ["throat swelling", "stridor", "swallow", "تورم الحلق", "ورم في الزور", "زوري مقفول", "صعوبه البلع", "صرير"],
+            "SYM08": ["lower right abdominal", "right iliac", "rlq pain", "appendicitis", "اسفل يمين البطن", "يمين البطن", "الزايده", "الزائده", "جنبي اليمين من تحت"],
+            "SYM09": ["high fever", "fever", "حمى", "حراره عاليه", "سخونيه جامده", "سخونيه", "سخن جدا"],
+            "SYM10": ["wheezing", "wheeze", "ازيز", "تزييق في الصدر", "صفير في الصدر", "صوت صفير"],
+            "SYM11": ["thunderclap", "worst headache", "sudden severe headache", "صداع مفاجئ", "صداع شديد جدا", "صداع زي الانفجار", "ضربه الرعد"],
+            "SYM12": ["migraine", "throbbing headache", "aura", "صداع نصفي", "صداع نابض", "نصف راسي"],
+            "SYM13": ["productive cough", "cough with phlegm", "sputum", "كحه ببلغم", "سعال ببلغم", "بلغم", "كحه"],
+            "SYM14": ["vomiting", "diarrhea", "nausea", "قيء", "ترجيع", "اسهال", "غثيان", "معدتي مقلوبه"],
+            "SYM15": ["sore throat", "nasal congestion", "runny nose", "التهاب حلق", "احتقان انفي", "زوري بيوجعني", "رشح", "زكام", "برد"],
+            "SYM16": ["low grade fever", "mild fever", "حراره خفيفه", "سخونيه خفيفه"],
+            "SYM17": ["hives", "rash", "urticaria", "itching", "طفح جلدي", "هرش", "حكه", "حساسيه في الجلد"],
+            "SYM18": ["dizziness", "vertigo", "syncope", "fainting", "دوخه", "دوار", "اغمي عليه", "اغماء", "دايخ"],
+            "SYM19": ["extreme thirst", "acetone", "dry tongue", "كيتون", "اسيتون", "عطش شديد", "جفاف اللسان", "ريقي ناشف"],
+            "SYM20": ["blurred vision", "vision loss", "visual", "زغلله", "تشوش الرؤيه", "ضبابيه", "مش شايف كويس"],
+            "SYM21": ["cold sweat", "diaphoresis", "clammy", "عرق بارد", "تعرق بارد", "تعرق غزير", "عرقان"],
+            "SYM22": ["chills", "altered mental", "rigors", "قشعريره", "رعشه", "توهان", "اضطراب وعي"],
+            "SYM23": ["body ache", "muscle ache", "fatigue", "تكسير جسم", "تكسير في الجسم", "همدان", "خمول", "الام عضلات"],
+            "SYM24": ["rebound tenderness", "الم ارتدادي", "وجع لما ارفع ايدي"],
+        }
+
+        risk_keywords: Dict[str, List[str]] = {
+            "RF01": ["hypertension", "high blood pressure", "ضغط الدم", "ارتفاع ضغط", "ارتفاع الضغط", "مريض ضغط", "عنده ضغط", "سكر وضغط", "الضغط المزمن"],
+            "RF02": ["diabetes", "diabetic", "type 2", "سكري", "مريض سكر", "عنده سكر", "السكر", "سكر"],
+            "RF03": ["coronary", "heart disease", "cardiac history", "شريان تاجي", "مريض قلب", "جلطه سابقه", "قسطره", "دعامه"],
+            "RF04": ["asthma", "copd", "ربو", "حساسيه صدر", "بخاخه", "انسداد رئوي"],
+            "RF05": ["immunocompromised", "chemo", "ضعف مناعه", "كيماوي", "نقص مناعه"],
+            "RF06": ["anticoagulant", "warfarin", "blood thinner", "سيوله", "مضاد تخثر", "ماريفان"],
+            "RF07": ["allergy history", "allergic", "peanut", "seafood", "تاريخ تحسسي", "حساسيه من اكل", "ماكولات بحريه"],
+            "RF08": ["elderly", "senior", "مسن", "كبير في السن", "فوق ال 65"],
+        }
+
+        valid_syms = self.get_all_symptoms()
+        valid_risks = self.get_all_risk_factors()
+
+        matched_syms: List[str] = []
+        for sid, kws in symptom_keywords.items():
+            if sid in valid_syms and any(self._normalize_clinical_text(kw) in norm for kw in kws):
+                matched_syms.append(sid)
+
+        matched_risks: List[str] = []
+        for rid, kws in risk_keywords.items():
+            if rid in valid_risks and any(self._normalize_clinical_text(kw) in norm for kw in kws):
+                matched_risks.append(rid)
+
+        return matched_syms, matched_risks
