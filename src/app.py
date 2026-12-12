@@ -66,8 +66,10 @@ COND_NAME_MAP_AR = {
     "Acute Coronary Syndrome (STEMI Risk)": "متلازمة الشريان التاجي الحادة / اشتباه احتشاء عضلة القلب",
     "Acute Ischemic Stroke / TIA": "اشتباه سكتة دماغية حادة أو نوبة نقص تروية عابرة",
     "Severe Anaphylaxis Shock": "صدمة حساسية حادة (تأق) مهددة لمجرى التنفس",
+    "Anaphylaxis (Airway Compromise)": "صدمة حساسية حادة (تأق) مهددة لمجرى التنفس",
     "Acute Bacterial Meningitis": "اشتباه التهاب سحائي بكتيري حاد",
     "Severe Sepsis / Septic Shock": "إنتان حاد / صدمة إنتانية مصحوبة باضطراب دوراني",
+    "Sepsis / Systemic Infection": "إنتان حاد / عدوى جهازية",
     "Diabetic Ketoacidosis (DKA)": "حماض كيتوني سكري حاد (ارتفاع السكر والكيتون)",
     "Hypertensive Emergency": "أزمة ارتفاع ضغط دم حرج مع إصابة أعضاء هدفية",
     "Severe Asthma Exacerbation": "أزمة ربو شعبي حادة مصحوبة بضيق تنفسي شديد",
@@ -659,47 +661,11 @@ html, body, [class*="css"], .stApp,
     border-left: 4px solid #2563eb;
     background: #f9fbff;
 }}
-
-/* Crisp Light-Mode Contrast for Streamlit Buttons, Expanders & Header */
-[data-testid="stHeader"] {{
-    background: rgba(248, 250, 252, 0.92) !important;
-}}
-.stButton > button,
-.stDownloadButton > button {{
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border: 1px solid #cbd5e1 !important;
-    border-radius: 8px !important;
-    font-weight: 600 !important;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
-}}
-.stButton > button:hover,
-.stDownloadButton > button:hover {{
-    background-color: #eff6ff !important;
-    border-color: #2563eb !important;
-    color: #1d4ed8 !important;
-}}
-[data-testid="stExpander"] {{
-    background-color: #ffffff !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 10px !important;
-}}
-[data-testid="stExpander"] summary {{
-    background-color: #f1f5f9 !important;
-    color: #0f172a !important;
-    font-weight: 700 !important;
-    border-radius: 9px !important;
-}}
-[data-testid="stExpander"] summary:hover {{
-    background-color: #e2e8f0 !important;
-}}
-[data-testid="stCheckbox"] label,
-[data-testid="stCheckbox"] label p,
-[data-testid="stCheckbox"] span,
-[data-testid="stExpander"] h4,
-[data-testid="stExpander"] h5,
 [data-testid="stExpander"] .stMarkdown p {{
     color: #0f172a !important;
+}}
+[data-testid="InputInstructions"] {{
+    display: none !important;
 }}
 </style>
 """
@@ -716,9 +682,9 @@ def esc(val: object) -> str:
 def get_triage_engine():
     data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
     return MedicalTriageEngine(
-        uri="bolt://localhost:7687",
-        user="neo4j",
-        password="password123",
+        uri=os.environ.get("NEO4J_URI", "bolt://localhost:7687"),
+        user=os.environ.get("NEO4J_USER", "neo4j"),
+        password=os.environ.get("NEO4J_PASSWORD", "password123"),
         data_dir=data_dir,
     )
 
@@ -737,13 +703,260 @@ all_patient_ids = patient_ids + list(st.session_state["walkin_patients"].keys())
 if st.session_state["active_pid"] not in all_patient_ids:
     st.session_state["active_pid"] = all_patient_ids[0]
 
-# Reverse symptom name to Arabic lookup map
+# Reverse symptom & risk name to Arabic lookup maps
 SYM_NAME_TO_AR = {s["name"]: SYM_AR.get(sid, s["name"]) for sid, s in all_symptoms.items()}
+RISK_NAME_TO_AR = {r["name"]: RISK_AR.get(rid, r["name"]) for rid, r in all_risks.items()}
+
+AR_TO_EN_WORDS = {
+    "أحمد": "Ahmed", "احمد": "Ahmed", "محمد": "Mohamed", "محمود": "Mahmoud",
+    "نيهال": "Nehal", "نهال": "Nehal", "سارة": "Sara", "ساره": "Sara",
+    "علي": "Ali", "خالد": "Khaled", "عمر": "Omar", "يوسف": "Youssef",
+    "طارق": "Tarek", "كريم": "Kareem", "نورهان": "Nourhan", "سلمى": "Salma",
+    "أمينة": "Amina", "امينة": "Amina", "امينه": "Amina", "حسن": "Hassan",
+    "إبراهيم": "Ibrahim", "ابراهيم": "Ibrahim", "السيد": "El-Sayed",
+    "فتحي": "Fathy", "نبيل": "Nabil", "عادل": "Adel", "منصور": "Mansour",
+    "مصطفى": "Mostafa", "عبدالله": "Abdullah", "عبدالرحمن": "Abdelrahman",
+    "فاطمة": "Fatma", "فاطمه": "Fatma", "مريم": "Mariam", "نور": "Nour",
+    "هدى": "Hoda", "منى": "Mona", "ياسمين": "Yasmine", "آية": "Aya", "اية": "Aya",
+}
+AR_CHAR_MAP = {
+    "ا": "a", "أ": "a", "إ": "e", "آ": "a", "ب": "b", "ت": "t", "ث": "th",
+    "ج": "g", "ح": "h", "خ": "kh", "د": "d", "ذ": "z", "ر": "r", "ز": "z",
+    "س": "s", "ش": "sh", "ص": "s", "ض": "d", "ط": "t", "ظ": "z", "ع": "a",
+    "غ": "gh", "ف": "f", "ق": "k", "ك": "k", "ل": "l", "م": "m", "ن": "n",
+    "ه": "h", "ة": "a", "و": "o", "ي": "y", "ى": "a", "ئ": "e", "ؤ": "o", "ء": "",
+}
+
+def arabic_to_english_name(text: str) -> str:
+    import re
+    if not re.search(r"[\u0600-\u06FF]", text):
+        return text
+    out_words = []
+    for word in text.strip().split():
+        if word in AR_TO_EN_WORDS:
+            out_words.append(AR_TO_EN_WORDS[word])
+        else:
+            translit = "".join(AR_CHAR_MAP.get(ch, ch) for ch in word)
+            out_words.append(translit.capitalize() if translit else word)
+    return " ".join(out_words)
+
+def get_patient_display_name(pid: str, rec: dict, is_ar_mode: bool) -> str:
+    if is_ar_mode:
+        return PATIENTS_AR.get(pid, {}).get("name") or rec.get("name_ar") or rec.get("name", pid)
+    raw_en = rec.get("name", pid)
+    return arabic_to_english_name(raw_en)
+
+def translate_cycle_ar(cycle_str: str) -> str:
+    if cycle_str.startswith("Cycle "):
+        return f"الدورة {cycle_str.split(' ', 1)[1]}"
+    return cycle_str
+
+def translate_rule_consequence_ar(text: str) -> str:
+    import re
+    exact_map = {
+        "Assert HasRiskFactor(RF08: Age >= 65 Years) into Working Memory": "إثبات عامل خطورة (RF08: العمر ≥ 65 سنة) في الذاكرة العاملة",
+        "Assert VitalAlert(SpO2, ESI-1 Critical Hypoxemia)": "إطلاق تنبيه حيوي حرج (نقص أكسجين حاد — ESI-1)",
+        "Assert VitalAlert(SpO2, ESI-2 Emergent Hypoxia)": "إطلاق تنبيه حيوي (نقص أكسجين طارئ — ESI-2)",
+        "Assert VitalAlert(SystolicBP, ESI-1 Shock Risk)": "إطلاق تنبيه حيوي حرج (هبوط ضغط / خطر صدمة — ESI-1)",
+        "Assert VitalAlert(SystolicBP, ESI-2 Hypertensive Crisis)": "إطلاق تنبيه حيوي (أزمة ارتفاع ضغط دم — ESI-2)",
+        "Assert VitalAlert(HeartRate, ESI-2 Arrhythmia Risk)": "إطلاق تنبيه حيوي (اضطراب حاد بمعدل النبض — ESI-2)",
+        "Assert VitalAlert(SIRS, ESI-2 Sepsis Screen)": "إطلاق تنبيه حيوي (اشتباه التهاب جهازي SIRS — ESI-2)",
+        "Assert VitalAlert(RespRate, ESI-2 Tachypnea)": "إطلاق تنبيه حيوي (تسارع شديد في التنفس — ESI-2)",
+        "Assert BlockOutpatient & RequireMinESI(ESI-2)": "منع الخروج للعيادات الخارجية وفرض حد أدنى ESI-2",
+        "Escalate minimum triage tier to ESI-2": "تصعيد الحد الأدنى لمستوى الفرز إلى ESI-2",
+    }
+    if text in exact_map:
+        return exact_map[text]
+
+    m = re.match(r"^Escalate patient minimum urgency floor to (ESI-\d)$", text)
+    if m:
+        return f"رفع الحد الأدنى لأولوية المريض إلى {m.group(1)}"
+
+    m = re.match(r"^Derive RedFlagDetected\((.+)\) -> Escalate triage & block outpatient discharge$", text)
+    if m:
+        sname = SYM_NAME_TO_AR.get(m.group(1), m.group(1))
+        return f"استنتاج علامة خطورة ({sname}) ← تصعيد الفرز ومنع العيادات الخارجية"
+
+    m = re.match(r"^Activate hypothesis CandidateCondition\((.+)\) in Working Memory$", text)
+    if m:
+        cname = COND_NAME_MAP_AR.get(m.group(1), m.group(1))
+        return f"تفعيل فرضية تشخيص مرشح ({cname}) في الذاكرة العاملة"
+
+    m = re.match(r"^Amplify (.+) likelihood by \+(\d+) pts due to (.+)$", text)
+    if m:
+        cname = COND_NAME_MAP_AR.get(m.group(1), m.group(1))
+        rname = RISK_NAME_TO_AR.get(m.group(3), m.group(3))
+        return f"رفع احتمالية ({cname}) بمقدار +{m.group(2)} نقطة بسبب ({rname})"
+
+    m = re.match(r"^Derive ScoredCondition\((.+) = (\d+%), (ESI-\d)\)$", text)
+    if m:
+        cname = COND_NAME_MAP_AR.get(m.group(1), m.group(1))
+        return f"حساب درجة التشخيص ({cname} = {m.group(2)}، {m.group(3)})"
+
+    m = re.match(r"^Suspect (.+) \[(ESI-\d)\] -> RequireMinESI\((ESI-\d)\)$", text)
+    if m:
+        cname = COND_NAME_MAP_AR.get(m.group(1), m.group(1))
+        return f"اشتباه قوي بـ ({cname}) [{m.group(2)}] ← فرض حد أدنى {m.group(3)}"
+
+    return text
+
+@st.dialog("تسجيل مريض جديد في الطوارئ" if is_ar else "Register New Emergency Patient", width="large")
+def open_add_patient_dialog():
+    with st.form("add_patient_dialog_form", clear_on_submit=False):
+        r1_c1, r1_c2, r1_c3, r1_c4 = st.columns([1.15, 1.15, 0.65, 0.65])
+        with r1_c1:
+            new_name_en = st.text_input(
+                "الاسم بالإنجليزية" if is_ar else "Patient Name (English)",
+                value="",
+                placeholder="مثال: Sara Ali" if is_ar else "e.g. Sara Ali",
+            )
+        with r1_c2:
+            new_name_ar = st.text_input(
+                "الاسم بالعربية (اختياري)" if is_ar else "Name in Arabic (Optional)",
+                value="",
+                placeholder="مثال: سارة علي" if is_ar else "e.g. سارة علي",
+            )
+        with r1_c3:
+            new_age = st.number_input(
+                "العمر" if is_ar else "Age",
+                min_value=1,
+                max_value=110,
+                value=None,
+                step=1,
+                placeholder="35",
+            )
+        with r1_c4:
+            new_gender = st.selectbox(
+                "الجنس" if is_ar else "Gender",
+                options=["Male", "Female"],
+                index=None,
+                placeholder="اختر" if is_ar else "Select",
+                format_func=lambda g: ("ذكر" if g == "Male" else "أنثى") if is_ar else g,
+            )
+
+        new_complaint = st.text_input(
+            "الشكوى الرئيسية" if is_ar else "Chief Complaint",
+            value="",
+            placeholder="مثال: ألم حاد بالصدر مع ضيق تنفس (اختياري)" if is_ar else "e.g. Chest pain with shortness of breath (optional)",
+        )
+
+        st.markdown(f"**{'العلامات الحيوية' if is_ar else 'Vital Signs'}**")
+        v_c1, v_c2, v_c3 = st.columns(3)
+        with v_c1:
+            new_hr = st.number_input(
+                "معدل النبض (bpm)" if is_ar else "Heart Rate (bpm)",
+                min_value=20, max_value=220, value=None, step=1,
+                placeholder="مثال: 85" if is_ar else "e.g. 85",
+            )
+            new_spo2 = st.number_input(
+                "نسبة الأكسجين (%)" if is_ar else "SpO2 (%)",
+                min_value=50, max_value=100, value=None, step=1,
+                placeholder="مثال: 98" if is_ar else "e.g. 98",
+            )
+        with v_c2:
+            new_bp_sys = st.number_input(
+                "الضغط الانقباضي (mmHg)" if is_ar else "Systolic BP (mmHg)",
+                min_value=50, max_value=260, value=None, step=1,
+                placeholder="مثال: 120" if is_ar else "e.g. 120",
+            )
+            new_temp = st.number_input(
+                "درجة الحرارة (°C)" if is_ar else "Temperature (°C)",
+                min_value=34.0, max_value=43.0, value=None, step=0.1,
+                placeholder="مثال: 37.0" if is_ar else "e.g. 37.0",
+            )
+        with v_c3:
+            new_bp_dia = st.number_input(
+                "الضغط الانبساطي (mmHg)" if is_ar else "Diastolic BP (mmHg)",
+                min_value=30, max_value=160, value=None, step=1,
+                placeholder="مثال: 80" if is_ar else "e.g. 80",
+            )
+            new_rr = st.number_input(
+                "معدل التنفس (/min)" if is_ar else "Resp Rate (/min)",
+                min_value=8, max_value=50, value=None, step=1,
+                placeholder="مثال: 16" if is_ar else "e.g. 16",
+            )
+
+        new_syms = st.multiselect(
+            "الأعراض الظاهرة" if is_ar else "Presenting Symptoms",
+            options=list(all_symptoms.keys()),
+            default=[],
+            placeholder="اختر الأعراض..." if is_ar else "Select symptoms...",
+            format_func=lambda sid: (
+                f"{sid} — {SYM_AR.get(sid, all_symptoms[sid]['name'])} {'[علامة خطورة]' if all_symptoms[sid]['is_red_flag'] else ''}"
+                if is_ar
+                else f"{sid} — {all_symptoms[sid]['name']} {'[RED FLAG]' if all_symptoms[sid]['is_red_flag'] else ''}"
+            ),
+        )
+        new_risks = st.multiselect(
+            "عوامل الخطورة والأمراض المزمنة (اختياري)" if is_ar else "Risk Factors / Comorbidities (Optional)",
+            options=list(all_risks.keys()),
+            default=[],
+            placeholder="اختر عوامل الخطورة..." if is_ar else "Select risk factors...",
+            format_func=lambda rid: (
+                f"{rid} — {RISK_AR.get(rid, all_risks[rid]['name'])}"
+                if is_ar
+                else f"{rid} — {all_risks[rid]['name']}"
+            ),
+        )
+
+        submitted = st.form_submit_button(
+            "حفظ وإضافة المريض" if is_ar else "Save & Register Patient",
+            type="primary",
+            use_container_width=True,
+        )
+        if submitted:
+            missing = []
+            if not new_name_en.strip() and not new_name_ar.strip():
+                missing.append("الاسم بالإنجليزية" if is_ar else "Patient Name (English)")
+            if new_age is None:
+                missing.append("العمر" if is_ar else "Age")
+            if new_gender is None:
+                missing.append("الجنس" if is_ar else "Gender")
+            if any(v is None for v in (new_hr, new_bp_sys, new_bp_dia, new_spo2, new_temp, new_rr)):
+                missing.append("جميع العلامات الحيوية" if is_ar else "all Vital Signs")
+            if not new_syms:
+                missing.append("عرض واحد على الأقل" if is_ar else "at least 1 Symptom")
+
+            if missing:
+                st.error(
+                    f"يرجى إدخال: {', '.join(missing)}"
+                    if is_ar
+                    else f"Please provide: {', '.join(missing)}"
+                )
+            else:
+                final_en = arabic_to_english_name(new_name_en.strip() or new_name_ar.strip())
+                final_ar = new_name_ar.strip()
+                new_pid = engine.register_patient(
+                    name=final_en,
+                    name_ar=final_ar,
+                    age=int(new_age),
+                    gender=new_gender,
+                    vitals={
+                        "hr_bpm": int(new_hr),
+                        "bp_sys": int(new_bp_sys),
+                        "bp_dia": int(new_bp_dia),
+                        "spo2_pct": int(new_spo2),
+                        "temp_c": float(new_temp),
+                        "rr_bpm": int(new_rr),
+                    },
+                    symptom_ids=new_syms,
+                    risk_ids=new_risks,
+                    chief_complaint=new_complaint.strip(),
+                )
+                disp = final_ar or final_en if is_ar else final_en
+                st.session_state["pending_select_pid"] = new_pid
+                st.session_state["patient_added_msg"] = (
+                    f"تم تسجيل المريض ({new_pid} — {disp}) بنجاح وإضافته إلى القائمة!"
+                    if is_ar
+                    else f"Patient ({new_pid} — {disp}) registered and selected!"
+                )
+                st.rerun()
+
 
 # ==============================================================================
 # 1. TOP BAR: TITLE, KNOWLEDGE GRAPH STATUS, PATIENT SELECTOR & LANGUAGE TOGGLE
 # ==============================================================================
-col_brand, col_patient, col_lang = st.columns([1.7, 1.4, 0.7], gap="medium")
+col_brand, col_patient, col_add, col_lang = st.columns([1.55, 1.2, 0.55, 0.7], gap="small")
 
 with col_brand:
     app_title = "نظام الفرز الطبي وتحديد أولويات الطوارئ" if is_ar else "Medical Triage & Emergency KBS"
@@ -778,15 +991,26 @@ def _format_patient_option(pid: str) -> str:
     return f"{pid} — {patients_map[pid]['name']}"
 
 with col_patient:
+    if "pending_select_pid" in st.session_state:
+        st.session_state["selected_pid"] = st.session_state.pop("pending_select_pid")
+
     patient_label = "اختر سجل المريض" if is_ar else "Select Patient Record"
     selected_pid = st.selectbox(
         patient_label,
         options=all_patient_ids,
-        index=all_patient_ids.index(st.session_state["active_pid"]),
-        format_func=_format_patient_option,
+        key="selected_pid",
+        format_func=lambda pid: (
+            f"{pid} — {st.session_state['walkin_patients'][pid]['record']['name']}"
+            if pid in st.session_state["walkin_patients"]
+            else f"{pid} — {get_patient_display_name(pid, patients_map[pid], is_ar)}"
+        ),
         label_visibility="collapsed",
     )
     st.session_state["active_pid"] = selected_pid
+
+with col_add:
+    if st.button("+ مريض جديد" if is_ar else "+ New Patient", use_container_width=True):
+        open_add_patient_dialog()
 
 with col_lang:
     lang_choice = st.segmented_control(
@@ -798,6 +1022,9 @@ with col_lang:
     if lang_choice and lang_choice != st.session_state.lang:
         st.session_state.lang = lang_choice
         st.rerun()
+
+if "patient_added_msg" in st.session_state:
+    st.success(st.session_state.pop("patient_added_msg"))
 
 if selected_pid in st.session_state["walkin_patients"]:
     w_entry = st.session_state["walkin_patients"][selected_pid]
@@ -823,12 +1050,12 @@ esi_cls = f"esi-{trace.triage_level.split('-')[-1]}-bg"
 # 2. PATIENT EMR HEADER & VITALS RIBBON
 # ==============================================================================
 if selected_pid in st.session_state["walkin_patients"]:
-    p_name = pat_rec["name"]
-    p_gender = ("ذكر" if pat_rec["gender"] in ("M", "ذكر") else "أنثى") if is_ar else pat_rec["gender"]
+    p_name = get_patient_display_name(selected_pid, pat_rec, is_ar)
+    p_gender = ("ذكر" if pat_rec["gender"] in ("M", "Male", "ذكر") else "أنثى") if is_ar else pat_rec["gender"]
     p_complaint = pat_rec["chief_complaint"]
 else:
-    p_name = PATIENTS_AR.get(selected_pid, {}).get("name", pat_rec["name"]) if is_ar else pat_rec["name"]
-    p_gender = PATIENTS_AR.get(selected_pid, {}).get("gender", pat_rec["gender"]) if is_ar else pat_rec["gender"]
+    p_name = get_patient_display_name(selected_pid, pat_rec, is_ar)
+    p_gender = PATIENTS_AR.get(selected_pid, {}).get("gender", "ذكر" if pat_rec["gender"] in ("M", "Male") else "أنثى") if is_ar else pat_rec["gender"]
     p_complaint = PATIENTS_AR.get(selected_pid, {}).get("complaint", pat_rec["chief_complaint"]) if is_ar else pat_rec["chief_complaint"]
 p_initials = "".join([part[0] for part in pat_rec["name"].split()[:2]]).upper() or "PT"
 
@@ -1175,12 +1402,14 @@ with tab3:
 
     rules_rows = []
     for r in trace.fired_rules:
+        cycle_disp = translate_cycle_ar(r.get("cycle", "Cycle 1")) if is_ar else r.get("cycle", "Cycle 1")
+        cons_disp = translate_rule_consequence_ar(r["consequence"]) if is_ar else r["consequence"]
         rules_rows.append(
             f"""<tr>
                 <td style="font-family:var(--font-mono);font-weight:700;color:#2563eb;">{esc(r["rule_id"])}</td>
-                <td><span class="vital-tag" style="background:#eff6ff;color:#1d4ed8;">{esc(r.get("cycle", "Cycle 1"))}</span></td>
+                <td><span class="vital-tag" style="background:#eff6ff;color:#1d4ed8;">{esc(cycle_disp)}</span></td>
                 <td><code style="font-family:var(--font-mono);font-size:11.5px;color:#0f172a;background:#f1f5f9;padding:2px 6px;border-radius:4px;">{esc(r["formal_logic"])}</code></td>
-                <td style="font-weight:600;">{esc(r["consequence"])}</td>
+                <td style="font-weight:600;">{esc(cons_disp)}</td>
             </tr>"""
         )
 

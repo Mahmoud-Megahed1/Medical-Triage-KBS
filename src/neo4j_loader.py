@@ -176,8 +176,12 @@ def seed_neo4j_from_csv(
 
 
 if __name__ == "__main__":
+    import sys
+    pwd = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("NEO4J_PASSWORD", "password123")
+    user = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("NEO4J_USER", "neo4j")
+    uri = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("NEO4J_URI", "bolt://localhost:7687")
     try:
-        counts = seed_neo4j_from_csv(clear_existing=True)
+        counts = seed_neo4j_from_csv(uri=uri, user=user, password=pwd, clear_existing=True)
         print("Neo4j seeded successfully:", counts)
     except Exception as exc:
         print(f"Could not connect to Neo4j ({exc}). Ensure Neo4j Desktop is running on bolt://localhost:7687.")

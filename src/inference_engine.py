@@ -278,7 +278,7 @@ class MedicalTriageEngine:
                 rows = session.run(
                     """
                     MATCH (p:Patient)
-                    RETURN p.patient_id AS patient_id, p.name AS name, p.age AS age,
+                    RETURN p.patient_id AS patient_id, p.name AS name, p.name_ar AS name_ar, p.age AS age,
                            p.gender AS gender, p.hr_bpm AS hr_bpm, p.bp_sys AS bp_sys,
                            p.bp_dia AS bp_dia, p.spo2_pct AS spo2_pct, p.temp_c AS temp_c,
                            p.rr_bpm AS rr_bpm, p.chief_complaint AS chief_complaint
@@ -949,3 +949,105 @@ class MedicalTriageEngine:
                 matched_risks.append(rid)
 
         return matched_syms, matched_risks
+
+    def register_patient(
+        self,
+        name: str,
+        age: int,
+        gender: str,
+        vitals: Dict[str, Any],
+        symptom_ids: List[str],
+        risk_ids: List[str],
+        chief_complaint: str = "",
+        name_ar: str = "",
+    ) -> str:
+        """Register a new patient into the active Knowledge Graph (Neo4j + local state)."""
+        clean_name = name.strip()
+        clean_name_ar = name_ar.strip()
+        if not clean_name and not clean_name_ar:
+            raise ValueError("Patient name cannot be empty.")
+        if not clean_name:
+            clean_name = clean_name_ar
+
+        existing_ids = list(self.get_patients().keys())
+        max_num = 0
+        for pid in existing_ids:
+            if pid.startswith("P") and pid[1:].isdigit():
+                max_num = max(max_num, int(pid[1:]))
+        new_pid = f"P{max_num + 1:02d}"
+
+        all_symptoms = self.get_all_symptoms()
+        all_risks = self.get_all_risk_factors()
+        valid_syms = [sid for sid in dict.fromkeys(symptom_ids) if sid in all_symptoms]
+        valid_risks = [rid for rid in dict.fromkeys(risk_ids) if rid in all_risks]
+
+        complaint_text = chief_complaint.strip()
+        if not complaint_text:
+            complaint_text = (
+                ", ".join(all_symptoms[s]["name"] for s in valid_syms[:3])
+                if valid_syms
+                else "Walk-in clinical evaluation"
+            )
+
+        patient_record = {
+            "patient_id": new_pid,
+            "name": clean_name,
+            "name_ar": clean_name_ar,
+            "age": int(age),
+            "gender": gender,
+            "hr_bpm": int(vitals.get("hr_bpm", 80)),
+            "bp_sys": int(vitals.get("bp_sys", 120)),
+            "bp_dia": int(vitals.get("bp_dia", 80)),
+            "spo2_pct": int(vitals.get("spo2_pct", 98)),
+            "temp_c": float(vitals.get("temp_c", 37.0)),
+            "rr_bpm": int(vitals.get("rr_bpm", 16)),
+            "chief_complaint": complaint_text,
+        }
+
+        self.patients[new_pid] = patient_record
+        self.patient_symptoms[new_pid] = valid_syms
+        self.patient_risks[new_pid] = valid_risks
+
+        if self.mode == "LIVE_NEO4J" and self.driver:
+            with self.driver.session() as session:
+                session.run(
+                    """
+                    MERGE (p:Patient {patient_id: $patient_id})
+                    SET p.name = $name,
+                        p.name_ar = $name_ar,
+                        p.age = toInteger($age),
+                        p.gender = $gender,
+                        p.hr_bpm = toInteger($hr_bpm),
+                        p.bp_sys = toInteger($bp_sys),
+                        p.bp_dia = toInteger($bp_dia),
+                        p.spo2_pct = toInteger($spo2_pct),
+                        p.temp_c = toFloat($temp_c),
+                        p.rr_bpm = toInteger($rr_bpm),
+                        p.chief_complaint = $chief_complaint
+                    """,
+                    **patient_record,
+                )
+                if valid_syms:
+                    session.run(
+                        """
+                        UNWIND $sids AS sid
+                        MATCH (p:Patient {patient_id: $pid})
+                        MATCH (s:Symptom {symptom_id: sid})
+                        MERGE (p)-[:PRESENTS_SYMPTOM]->(s)
+                        """,
+                        pid=new_pid,
+                        sids=valid_syms,
+                    )
+                if valid_risks:
+                    session.run(
+                        """
+                        UNWIND $rids AS rid
+                        MATCH (p:Patient {patient_id: $pid})
+                        MATCH (r:RiskFactor {risk_id: rid})
+                        MERGE (p)-[:HAS_RISK_FACTOR]->(r)
+                        """,
+                        pid=new_pid,
+                        rids=valid_risks,
+                    )
+
+        return new_pid
